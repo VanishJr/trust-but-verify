@@ -1,12 +1,47 @@
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
-RAW_ROOT = Path(__file__).resolve().parents[1] / "data" / "raw"
+from trust_but_verify.build import PROCESSED, RAW
 
 
 @pytest.fixture(scope="session")
 def raw_root() -> Path:
-    if not (RAW_ROOT / "so").is_dir():
+    if not (RAW / "so").is_dir():
         pytest.skip("run make data first")
-    return RAW_ROOT
+    return RAW
+
+
+def _processed(name: str) -> pd.DataFrame:
+    return pd.read_parquet(PROCESSED / f"{name}.parquet")
+
+
+@pytest.fixture(scope="session")
+def core() -> pd.DataFrame:
+    return _processed("survey_core")
+
+
+@pytest.fixture(scope="session")
+def survey_2026() -> pd.DataFrame:
+    return _processed("survey_2026")
+
+
+@pytest.fixture(scope="session")
+def survey_2026_multi() -> pd.DataFrame:
+    return _processed("survey_2026_multi")
+
+
+@pytest.fixture(scope="session")
+def gh_economy_quarter() -> pd.DataFrame:
+    return _processed("gh_economy_quarter")
+
+
+@pytest.fixture(scope="session")
+def gh_language_world() -> pd.DataFrame:
+    return _processed("gh_language_world")
+
+
+@pytest.fixture(scope="session")
+def gh_topic_world() -> pd.DataFrame:
+    return _processed("gh_topic_world")

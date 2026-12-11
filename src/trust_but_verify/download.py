@@ -14,7 +14,6 @@ from typing import BinaryIO
 from trust_but_verify.sources import SOURCES, Source
 
 CHUNK = 1024 * 1024
-DEFAULT_ROOT = Path(__file__).resolve().parents[2] / "data" / "raw"
 
 
 class ChecksumError(Exception):
@@ -72,7 +71,7 @@ def fetch(source: Source, root: Path, opener: Callable[[str], BinaryIO] = _urlop
     return dest
 
 
-def fetch_all(root: Path = DEFAULT_ROOT) -> list[Path]:
+def fetch_all(root: Path) -> list[Path]:
     """Fetch every pinned source into `root`, printing one line per file."""
     paths = []
     for source in SOURCES:
@@ -83,4 +82,6 @@ def fetch_all(root: Path = DEFAULT_ROOT) -> list[Path]:
 
 
 if __name__ == "__main__":
-    fetch_all()
+    from trust_but_verify.build import RAW
+
+    fetch_all(RAW)
