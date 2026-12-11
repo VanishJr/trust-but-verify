@@ -16,6 +16,8 @@ jobs:
       # setup-uv publishes no moving major tag, so the release is pinned exactly.
       - uses: astral-sh/setup-uv@v10.4.2
         with:
+          # Same uv as the local machine, so CI resolves and builds exactly like it.
+          version: "0.12.19"
           enable-cache: true
       - name: Install locked dependencies
         run: uv sync --locked
