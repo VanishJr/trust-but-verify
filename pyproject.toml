@@ -1,0 +1,37 @@
+[project]
+name = "trust-but-verify"
+version = "0.1.0"
+description = "How developers came to use AI every day and trust it only on conditions: Stack Overflow Developer Survey 2023-2026 and GitHub Innovation Graph."
+readme = "README.md"
+authors = [
+    { name = "Ivan Logutov", email = "91227368+VanishJr@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pandas>=3.1.2",
+    "plotly>=7.2.0",
+    "pyarrow>=26.0.1",
+    "streamlit>=1.68.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pycountry>=26.2.16",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["raw: needs data/raw (run make data first)"]
