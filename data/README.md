@@ -37,7 +37,8 @@ make data
 
 ## Things to know
 
-- **Who was asked.** The attitude and trust questions were shown to different groups each year: AI users and those planning to use AI in 2023; the same for attitude but AI users only for trust in 2024; everyone in 2025; essentially AI users only for attitude in 2026. Compare them across years among current AI users only (`ai_user`), the one group asked every year.
+- **Current AI user (`ai_user`).** 2023–2024: answered "Yes". 2025: any "Yes, …" frequency. 2026: ticked at least one kind of AI tool. In 2026, 96 respondents ticked a tool and also "I don't use AI tools"; they count as users, because the survey itself showed them the AI questions. Respondents who skipped the question have no value.
+- **Who was asked.** The attitude and trust questions were shown to different groups each year: AI users and those planning to use AI in 2023; the same for attitude but AI users only for trust in 2024; everyone in 2025; AI users only for attitude in 2026. Compare them across years among current AI users only (`ai_user`), the one group asked every year.
 - **Trust in 2026.** The 2023–2025 trust question was not asked in 2026; `trust` is empty for that year. 2026 has a different question on a different scale (`trust_2026` in `survey_2026`).
 - **Missing answers.** The survey files write a skipped question as `NA`; it is read as missing. Respondents who skipped a question stay in the table with an empty value.
 - **Country codes.** `iso2` is ISO 3166-1 alpha-2. Namibia's code is the text `NA`, not a missing value; "Nomadic" has no code. Mapping tables: `src/trust_but_verify/mapping_data/`.

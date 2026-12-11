@@ -65,3 +65,57 @@ def test_sources_are_pinned_and_unique():
     assert all(SO_COMMIT in s.url or IG_COMMIT in s.url for s in SOURCES)
     assert all(len(s.sha256) == 64 and s.size > 0 for s in SOURCES)
     assert len({s.dest for s in SOURCES}) == 12
+
+
+class BreaksAfterFirstChunk:
+    """A response that delivers some bytes and then fails, like a dropped connection."""
+
+    def __init__(self, error: BaseException):
+        self.error, self.calls = error, 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self, size=-1):
+        self.calls += 1
+        if self.calls == 1:
+            return b"partial"
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [ConnectionResetError("reset"), KeyboardInterrupt()])
+def test_fetch_leaves_nothing_when_the_download_breaks(tmp_path, error):
+    with pytest.raises(type(error)):
+        fetch(
+            make_source(b"complete file"), tmp_path, opener=lambda url: BreaksAfterFirstChunk(error)
+        )
+    assert files(tmp_path) == []
+
+
+def test_fetch_replaces_file_with_right_size_but_wrong_hash(tmp_path):
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t/t.csv").write_bytes(b"abcd")
+    path = fetch(make_source(b"wxyz"), tmp_path, opener=lambda url: io.BytesIO(b"wxyz"))
+    assert path.read_bytes() == b"wxyz"
+
+
+def test_fetch_never_keeps_an_invalid_file_when_offline(tmp_path):
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t/t.csv").write_bytes(b"truncated")
+
+    def offline(url):
+        raise OSError("network is unreachable")
+
+    with pytest.raises(OSError):
+        fetch(make_source(b"complete"), tmp_path, opener=offline)
+    assert files(tmp_path) == []
+
+
+def test_fetch_overwrites_a_stale_part_file(tmp_path):
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t/t.csv.part").write_bytes(b"left over from an earlier run")
+    fetch(make_source(b"fresh"), tmp_path, opener=lambda url: io.BytesIO(b"fresh"))
+    assert sorted(p.name for p in files(tmp_path)) == ["t.csv"]

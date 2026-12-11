@@ -116,7 +116,7 @@ class UnmappedValueError(ValueError):
 
 def normalise_text(s: pd.Series) -> pd.Series:
     """Nullable string; strip spaces and turn a curly apostrophe into a straight one."""
-    s = s.astype("string").str.strip().str.replace("’", "'", regex=False)
+    s = s.astype("string").str.strip().str.replace("\u2019", "'", regex=False)
     return s.mask((s == "").fillna(False))
 
 
@@ -172,14 +172,20 @@ def exp_band(years: pd.Series) -> pd.Series:
 
 
 def is_ai_user(select: pd.Series, year: int) -> pd.Series:
-    """Current AI user per Appendix A; NA when AISelect was not answered."""
+    """Current AI user; NA when AISelect was not answered.
+
+    2023-2024: "Yes". 2025: any "Yes, ..." frequency. 2026 (multi-select): at least one kind
+    of AI tool ticked, even next to "I don't use AI tools" - the survey itself showed those
+    respondents the AI questions, so they belong to the population asked about AI.
+    """
     s = normalise_text(select)
     if year in (2023, 2024):
         out = s == "Yes"
     elif year == 2025:
         out = s.str.startswith("Yes")
     elif year == 2026:
-        out = ~s.str.contains(NON_USER_2026, regex=False)
+        tools = s.str.replace(NON_USER_2026, "", regex=False).str.replace(";", "", regex=False)
+        out = tools.str.strip() != ""
     else:
         raise ValueError(f"no AI-user rule for {year}")
     return out.astype("boolean")

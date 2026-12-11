@@ -54,7 +54,7 @@ def test_trust_comes_from_aiben_in_2023(tmp_path):
 
 def test_read_columns_normalises_text_and_missing(tmp_path):
     csv = tmp_path / "r.csv"
-    csv.write_text("﻿A,B\n  I don’t use AI tools ,NA\nNone,\n", encoding="utf-8")
+    csv.write_text("\ufeffA,B\n  I don\u2019t use AI tools ,NA\nNone,\n", encoding="utf-8")
     out = read_columns(csv, {"A": "a", "B": "b"})
     assert out["a"].tolist() == ["I don't use AI tools", "None"]
     assert out["b"].isna().all()
@@ -68,12 +68,16 @@ def test_read_columns_normalises_text_and_missing(tmp_path):
         (2025, "Yes, I use AI tools weekly", True),
         (2025, "No, and I don't plan to", False),
         (2026, "I don't use AI tools", False),
-        (2026, "I don’t use AI tools", False),
+        (2026, "I don\u2019t use AI tools", False),
         (2026, "AI chat tools;AI coding agents", True),
+        # Ticked a tool next to "I don't use": the survey routed them to the AI questions.
+        (2026, "General-purpose AI chat tools;I don\u2019t use AI tools", True),
     ],
 )
 def test_is_ai_user(year, answer, expected):
-    out = is_ai_user(pd.Series([answer, pd.NA], dtype="string"), year)  # normalises ’ itself
+    out = is_ai_user(
+        pd.Series([answer, pd.NA], dtype="string"), year
+    )  # normalises the curly apostrophe
     assert out.iloc[0] == expected and out.isna().iloc[1]
 
 
@@ -117,6 +121,26 @@ def test_unknown_country_fails_the_build():
 def test_under_18_and_prefer_not_have_no_age_band():
     out = harmonise_core(raw_frame(2024, age="Under 18 years old"), 2024, GERMANY)
     assert pd.isna(out.loc[0, "age_band"])
+
+
+@pytest.mark.parametrize(
+    "year,label", [(2023, "Very favorable"), (2024, "Favorable"), (2026, "Somewhat favorable")]
+)
+def test_favourable_labels_set_the_flag(year, label):
+    out = harmonise_core(raw_frame(year, attitude=label), year, GERMANY)
+    assert out.loc[0, "favourable"] == True  # noqa: E712
+
+
+@pytest.mark.parametrize("label", ["Somewhat distrust", "Highly distrust"])
+def test_distrust_labels_set_the_flag(label):
+    out = harmonise_core(raw_frame(2024, trust=label), 2024, GERMANY)
+    assert out.loc[0, "distrust"] == True  # noqa: E712
+
+
+@pytest.mark.parametrize("label", ["Neither trust nor distrust", "Somewhat trust", "Highly trust"])
+def test_other_trust_labels_do_not_set_distrust(label):
+    out = harmonise_core(raw_frame(2024, trust=label), 2024, GERMANY)
+    assert out.loc[0, "distrust"] == False  # noqa: E712
 
 
 def test_flags_are_missing_when_question_unanswered():

@@ -19,6 +19,14 @@ def test_share_without_groups_gives_one_row():
     assert share(df, "f", [], min_n=1).to_dict("records") == [{"n": 3, "share": 1 / 3}]
 
 
+@pytest.mark.parametrize("min_n", [0, 1, 100])
+def test_share_without_groups_and_without_answers(min_n):
+    df = pd.DataFrame({"f": pd.array([pd.NA, pd.NA], dtype="boolean")})
+    out = share(df, "f", [], min_n=min_n)
+    assert list(out.columns) == ["n", "share"]
+    assert out.empty if min_n else (out["n"].tolist() == [0] and out["share"].isna().all())
+
+
 def test_share_keeps_category_order_and_skips_missing_groups():
     bands = pd.Categorical(["20+", "0-4", None, "0-4"], categories=["0-4", "20+"], ordered=True)
     df = pd.DataFrame({"band": bands, "f": pd.array([True, False, True, True], dtype="boolean")})
@@ -66,4 +74,4 @@ def test_user_trend_accepts_only_attitude_and_trust():
 )
 def test_headline_numbers_reproduce(core, fn, flag, year, expected):
     t = use_share(core, []) if fn == "use" else user_trend(core, flag, [])
-    assert abs(t.set_index("year").loc[year, "share"] - expected) <= 0.02
+    assert round(t.set_index("year").loc[year, "share"], 2) == expected

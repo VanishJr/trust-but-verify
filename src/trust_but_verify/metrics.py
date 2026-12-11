@@ -25,9 +25,10 @@ def share(df: pd.DataFrame, flag: str, by: list[str], min_n: int = MIN_GROUP) ->
         grouped = answered.groupby(by, observed=True, sort=True)[flag]
         out = grouped.agg(n="count", share="mean").reset_index()
     else:
-        out = pd.DataFrame({"n": [len(answered)], "share": [answered[flag].mean()]})
-    out = out.astype({"n": "int64", "share": "float64"})
-    return out[out["n"] >= min_n].reset_index(drop=True)
+        n = len(answered)
+        out = pd.DataFrame({"n": [n], "share": [answered[flag].mean() if n else float("nan")]})
+    out = out[out["n"] >= min_n]
+    return out.astype({"n": "int64", "share": "float64"}).reset_index(drop=True)
 
 
 def ai_users(core: pd.DataFrame) -> pd.DataFrame:

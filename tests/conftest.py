@@ -4,11 +4,13 @@ import pandas as pd
 import pytest
 
 from trust_but_verify.build import PROCESSED, RAW
+from trust_but_verify.sources import SOURCES
 
 
 @pytest.fixture(scope="session")
 def raw_root() -> Path:
-    if not (RAW / "so").is_dir():
+    # Every pinned file must be there: a failed first `make data` can leave empty folders.
+    if not all((RAW / source.dest).is_file() for source in SOURCES):
         pytest.skip("run make data first")
     return RAW
 
