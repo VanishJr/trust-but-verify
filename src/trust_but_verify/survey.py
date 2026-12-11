@@ -239,3 +239,66 @@ def build_core(raw_root: Path) -> pd.DataFrame:
     ]
     core = pd.concat(frames, ignore_index=True)
     return core.sort_values(["year", "response_id"], ignore_index=True)
+
+
+# --- 2026 only -------------------------------------------------------------------------
+
+# Order of AIImpact_1..7 and AISat_1..7 in the 2026 schema.
+TASKS = [
+    "design",
+    "implementation",
+    "review",
+    "debugging_refactoring",
+    "documentation",
+    "architecture_exploration",
+    "communication",
+]
+WIDE_2026: dict[str, str] = {
+    "ResponseId": "response_id",
+    "AITrust": "trust_2026",
+    "AIAvoid": "avoid",
+    **{f"AIImpact_{i}": f"impact_{task}" for i, task in enumerate(TASKS, start=1)},
+    **{f"AISat_{i}": f"sat_{task}" for i, task in enumerate(TASKS, start=1)},
+}
+MULTI_2026: dict[str, str] = {
+    "LanguagesHaveWorkedWith": "languages_worked",
+    "LanguagesUsedAI": "languages_ai",
+    "AIWorkNext": "verify_steps",
+    "AICodeAgentHaveWorkedWith": "agents_used",
+    "AICodeAgentAdmired": "agents_admired",
+}
+
+
+def build_2026(raw_root: Path) -> pd.DataFrame:
+    """2026 single-choice AI questions, one row per respondent, raw labels as categories."""
+    wide = read_columns(raw_root / RAW_FILES[2026], WIDE_2026)
+    wide = wide.astype({c: "category" for c in wide.columns if c != "response_id"})
+    wide["response_id"] = wide["response_id"].astype("int32")
+    return wide.sort_values("response_id", ignore_index=True)
+
+
+def explode_multi(raw: pd.DataFrame, columns: dict[str, str]) -> pd.DataFrame:
+    """Long table of multi-select answers: one row per respondent, question and option."""
+    frames = []
+    for raw_column, question in columns.items():
+        options = raw[raw_column].astype("string").str.split(";")
+        long = pd.DataFrame({"response_id": raw["response_id"], "option": options})
+        long = long.explode("option", ignore_index=True)
+        long["option"] = normalise_text(long["option"])
+        long = long.dropna(subset=["option"])
+        long.insert(1, "question", question)
+        frames.append(long)
+    return pd.concat(frames, ignore_index=True)
+
+
+def build_2026_multi(raw_root: Path) -> pd.DataFrame:
+    raw = read_columns(
+        raw_root / RAW_FILES[2026],
+        {"ResponseId": "response_id", **{column: column for column in MULTI_2026}},
+    )
+    raw["response_id"] = raw["response_id"].astype("int32")
+    multi = explode_multi(raw, MULTI_2026)
+    multi["question"] = pd.Categorical(multi["question"], categories=list(MULTI_2026.values()))
+    multi["option"] = multi["option"].astype("category")
+    # A stable sort keeps each answer's options in the order the respondent's cell lists them.
+    return multi.sort_values(["question", "response_id"], kind="stable", ignore_index=True)

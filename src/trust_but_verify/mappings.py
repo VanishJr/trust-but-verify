@@ -21,3 +21,8 @@ def _load(file: str, value_column: str) -> dict[str, str | None]:
 def load_countries() -> dict[str, str | None]:
     """Survey country name -> ISO 3166-1 alpha-2 code (`NA` is Namibia, not missing)."""
     return _load("countries.csv", "iso2")
+
+
+def load_languages() -> dict[str, str | None]:
+    """Survey language name -> GitHub (linguist) language name, None when there is none."""
+    return _load("languages.csv", "github_name")

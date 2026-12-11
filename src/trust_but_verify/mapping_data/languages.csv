@@ -1,0 +1,50 @@
+survey_name,github_name
+Ada,Ada
+Assembly,Assembly
+Bash/Shell (all shells),Shell
+C,C
+C#,C#
+C++,C++
+COBOL,COBOL
+Clojure,Clojure
+Dart,Dart
+Delphi,Pascal
+Elixir,Elixir
+Erlang,Erlang
+F#,F#
+Fortran,Fortran
+GDScript,GDScript
+Gleam,Gleam
+Go,Go
+Groovy,Groovy
+HTML/CSS,HTML
+Haskell,Haskell
+Java,Java
+JavaScript,JavaScript
+Julia,Julia
+Kotlin,Kotlin
+Lisp,Common Lisp
+Lua,Lua
+MATLAB,MATLAB
+MicroPython,
+Mojo,
+Nix,Nix
+OCaml,OCaml
+Objective-C,Objective-C
+"Other, please specify",
+PHP,PHP
+Perl,Perl
+PowerShell,PowerShell
+Prolog,Prolog
+Python,Python
+R,R
+Ruby,Ruby
+Rust,Rust
+SQL,
+Scala,Scala
+Solidity,Solidity
+Swift,Swift
+TypeScript,TypeScript
+VBA,VBA
+Visual Basic (.Net),Visual Basic .NET
+Zig,Zig

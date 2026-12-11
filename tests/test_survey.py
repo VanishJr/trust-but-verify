@@ -3,8 +3,13 @@ import pytest
 
 from trust_but_verify.survey import (
     CORE_COLUMNS,
+    MULTI_2026,
+    WIDE_2026,
     UnmappedValueError,
+    build_2026,
+    build_2026_multi,
     exp_band,
+    explode_multi,
     harmonise_core,
     is_ai_user,
     parse_years_code,
@@ -140,3 +145,42 @@ def test_2026_has_no_trust_and_maps_new_labels():
         "trust",
         "distrust",
     ]
+
+
+def test_explode_multi_splits_and_skips_unanswered():
+    raw = pd.DataFrame({"response_id": [1, 2], "LanguagesHaveWorkedWith": ["Python;SQL", pd.NA]})
+    out = explode_multi(raw, {"LanguagesHaveWorkedWith": "languages_worked"})
+    assert out.to_dict("records") == [
+        {"response_id": 1, "question": "languages_worked", "option": "Python"},
+        {"response_id": 1, "question": "languages_worked", "option": "SQL"},
+    ]
+
+
+def test_explode_multi_strips_and_drops_empty_options():
+    raw = pd.DataFrame({"response_id": [1], "AIWorkNext": [" Run it locally ;; Use as-is"]})
+    out = explode_multi(raw, {"AIWorkNext": "verify_steps"})
+    assert out["option"].tolist() == ["Run it locally", "Use as-is"]
+
+
+def test_wide_2026_names_tasks_in_schema_order():
+    assert WIDE_2026["AIImpact_4"] == "impact_debugging_refactoring"
+    assert WIDE_2026["AISat_7"] == "sat_communication"
+
+
+@pytest.mark.raw
+def test_2026_answer_counts_match_schema(raw_root):
+    """Non-missing counts per column must equal the `nonmissing` column of the official schema."""
+    schema = pd.read_csv(
+        raw_root / "so/2026/schema.csv", dtype=str, keep_default_na=False, encoding="utf-8-sig"
+    )
+    expected = dict(zip(schema["column"], schema["nonmissing"].astype(int), strict=True))
+    wide = build_2026(raw_root)
+    assert len(wide) == 30903 and wide["response_id"].is_unique
+    for raw_column, column in WIDE_2026.items():
+        if raw_column != "ResponseId":
+            assert wide[column].notna().sum() == expected[raw_column], raw_column
+    answered = (
+        build_2026_multi(raw_root).groupby("question", observed=True)["response_id"].nunique()
+    )
+    for raw_column, question in MULTI_2026.items():
+        assert answered[question] == expected[raw_column], raw_column

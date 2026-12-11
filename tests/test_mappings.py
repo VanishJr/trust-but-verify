@@ -1,8 +1,8 @@
 import pytest
 
 from trust_but_verify.innovation_graph import build_innovation_graph
-from trust_but_verify.mappings import load_countries
-from trust_but_verify.survey import RAW_FILES, build_core, read_columns
+from trust_but_verify.mappings import load_countries, load_languages
+from trust_but_verify.survey import RAW_FILES, build_2026_multi, build_core, read_columns
 
 
 def test_countries_keep_namibia_and_leave_nomadic_unmapped():
@@ -37,3 +37,27 @@ def test_core_builds_from_raw(raw_root):
         2025: 49191,
         2026: 30903,
     }
+
+
+def test_languages_map_known_cases():
+    languages = load_languages()
+    assert languages["Bash/Shell (all shells)"] == "Shell" and languages["HTML/CSS"] == "HTML"
+    assert languages["SQL"] is None and languages["MicroPython"] is None
+
+
+@pytest.mark.raw
+def test_every_2026_language_is_mapped_or_excluded(raw_root):
+    languages = load_languages()
+    multi = build_2026_multi(raw_root)
+    for question in ("languages_worked", "languages_ai"):
+        options = set(multi.loc[multi["question"] == question, "option"])
+        assert sorted(options - languages.keys()) == [], question
+    excluded = {name for name, github in languages.items() if github is None}
+    assert excluded == {"SQL", "MicroPython", "Mojo", "Other, please specify"}
+
+
+@pytest.mark.raw
+def test_mapped_languages_exist_on_github(raw_root):
+    on_github = set(build_innovation_graph(raw_root)["gh_language_world"]["language"])
+    mapped = {github for github in load_languages().values() if github}
+    assert sorted(mapped - on_github) == []
