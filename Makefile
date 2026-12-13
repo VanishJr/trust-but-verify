@@ -1,4 +1,4 @@
-.PHONY: data test lint format app notebook verify
+.PHONY: data test lint format app notebook verify chrome figures
 
 data:
 	uv run python -m trust_but_verify.build
@@ -20,3 +20,9 @@ notebook:
 
 verify:
 	uv run python scripts/verify_notebook.py
+
+chrome:
+	uv run plotly_get_chrome -y
+
+figures:
+	uv run python scripts/export_figures.py

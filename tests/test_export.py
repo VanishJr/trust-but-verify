@@ -1,0 +1,57 @@
+"""Tests for the static export of the notebook's figures (PNG, 1920x1080, for the deck)."""
+
+import json
+
+import nbformat
+import plotly.express as px
+import pytest
+
+from export_figures import FIGURES, export, png_size
+from notebook_io import PLOTLY_MIME, tagged
+
+
+def notebook_file(tmp_path, **figs):
+    """A notebook with one cell per figure, tagged `fig-<name>`, the figure as stored output."""
+    cells = []
+    for name, fig in figs.items():
+        output = nbformat.v4.new_output(
+            "display_data", data={PLOTLY_MIME: json.loads(fig.to_json())}
+        )
+        cells.append(
+            nbformat.v4.new_code_cell(
+                "fig.show()", metadata={"tags": [f"fig-{name}"]}, outputs=[output]
+            )
+        )
+    path = tmp_path / "notebook.ipynb"
+    nbformat.write(nbformat.v4.new_notebook(cells=cells), path)
+    return path
+
+
+@pytest.mark.chrome
+def test_export_writes_one_1920x1080_png_per_figure(tmp_path, chrome):
+    path = notebook_file(tmp_path, demo=px.line(x=[1, 2], y=[1, 2], width=960, height=540))
+    written = export(path, tmp_path / "out")
+    assert [p.name for p in written] == ["demo.png"] and png_size(written[0]) == (1920, 1080)
+
+
+@pytest.mark.chrome
+def test_export_removes_pngs_without_a_figure(tmp_path, chrome):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old.png").write_bytes(b"x")
+    export(notebook_file(tmp_path, demo=px.line(x=[1], y=[1], width=960, height=540)), out)
+    assert sorted(p.name for p in out.iterdir()) == ["demo.png"]
+
+
+def test_export_refuses_a_figure_that_is_not_16_9(tmp_path):
+    path = notebook_file(tmp_path, tall=px.line(x=[1], y=[1], width=700, height=700))
+    with pytest.raises(ValueError, match="fig-tall.*960x540"):
+        export(path, tmp_path / "out")
+
+
+def test_committed_pngs_match_the_notebook_figures(notebook):
+    names = sorted(
+        t.removeprefix("fig-") + ".png" for t in tagged(notebook) if t.startswith("fig-")
+    )
+    assert sorted(p.name for p in FIGURES.glob("*.png")) == names
+    assert all(png_size(FIGURES / name) == (1920, 1080) for name in names)

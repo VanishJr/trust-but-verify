@@ -3,6 +3,7 @@ from pathlib import Path
 import nbformat
 import pandas as pd
 import plotly.graph_objects as go
+import plotly.io as pio
 import pytest
 from nbclient import NotebookClient
 
@@ -78,3 +79,12 @@ def executed() -> nbformat.NotebookNode:
             resources={"metadata": {"path": str(NOTEBOOK.parent)}},
         ).execute()
     return nb
+
+
+@pytest.fixture(scope="session")
+def chrome() -> None:
+    """Skip unless Kaleido can start a browser: render a 16x9 test image."""
+    try:
+        pio.to_image(go.Figure(), format="png", width=16, height=9)
+    except RuntimeError:  # Plotly's "Chrome not found", or the browser failed to start
+        pytest.skip("run make chrome first")
