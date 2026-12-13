@@ -1,8 +1,12 @@
 from pathlib import Path
 
+import nbformat
 import pandas as pd
+import plotly.graph_objects as go
 import pytest
+from nbclient import NotebookClient
 
+from notebook_io import NOTEBOOK, figure, load, tagged
 from trust_but_verify.build import PROCESSED, RAW
 from trust_but_verify.sources import SOURCES
 
@@ -47,3 +51,30 @@ def gh_language_world() -> pd.DataFrame:
 @pytest.fixture(scope="session")
 def gh_topic_world() -> pd.DataFrame:
     return _processed("gh_topic_world")
+
+
+@pytest.fixture(scope="session")
+def notebook() -> nbformat.NotebookNode:
+    """The committed notebook with its stored outputs."""
+    return load()
+
+
+@pytest.fixture(scope="session")
+def figures(notebook) -> dict[str, go.Figure]:
+    return {tag: figure(cell) for tag, cell in tagged(notebook).items() if tag.startswith("fig-")}
+
+
+@pytest.fixture(scope="session")
+def executed() -> nbformat.NotebookNode:
+    """A fresh in-memory run of the notebook; figures as Plotly JSON only, so no Chrome needed."""
+    nb = load()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("PLOTLY_RENDERER", "plotly_mimetype")
+        NotebookClient(
+            nb,
+            timeout=300,
+            kernel_name="python3",
+            record_timing=False,
+            resources={"metadata": {"path": str(NOTEBOOK.parent)}},
+        ).execute()
+    return nb
