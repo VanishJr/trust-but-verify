@@ -1,4 +1,4 @@
-.PHONY: data test lint format app notebook
+.PHONY: data test lint format app notebook verify
 
 data:
 	uv run python -m trust_but_verify.build
@@ -17,3 +17,6 @@ app:
 
 notebook:
 	PLOTLY_RENDERER=plotly_mimetype+png uv run jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.record_timing=False notebooks/analysis.ipynb
+
+verify:
+	uv run python scripts/verify_notebook.py
