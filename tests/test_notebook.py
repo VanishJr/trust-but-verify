@@ -1,8 +1,17 @@
 """Tests on the committed analysis notebook: its stored outputs, and a fresh run of it."""
 
-import nbformat
+import ast
+import re
 
-from notebook_io import NOTEBOOK, PLOTLY_MIME, tagged
+import nbformat
+import plotly.io as pio
+import pytest
+
+from notebook_io import NOTEBOOK, PLOTLY_MIME, plain, tagged
+from trust_but_verify.metrics import MIN_GROUP, use_share
+from trust_but_verify.palette import BLUE, GREY, GREY_TEXT, ORANGE
+from trust_but_verify.survey import EXP_BANDS
+from verify_notebook import numbers
 
 
 def comparable(cell) -> list:
@@ -20,6 +29,21 @@ def comparable(cell) -> list:
         else:
             seen.append(output.output_type)
     return seen
+
+
+def colours_used(fig) -> set[str]:
+    """Every colour on a figure: trace lines and markers, annotation text, coloured words."""
+    colours = set()
+    for trace in fig.data:
+        for part in ("line", "marker"):
+            colour = getattr(getattr(trace, part, None), "color", None)
+            if colour is not None:
+                colours.update(colour if isinstance(colour, (list, tuple)) else [colour])
+    colours |= {a.font.color for a in fig.layout.annotations if a.font.color is not None}
+    texts = [fig.layout.title.text or "", *(a.text or "" for a in fig.layout.annotations)]
+    for text in texts:
+        colours |= {c.strip() for c in re.findall(r"color:\s*([^;\"'>]+)", text)}
+    return colours
 
 
 def test_notebook_is_valid_and_run_top_to_bottom(notebook):
@@ -58,3 +82,73 @@ def test_code_follows_the_course_conventions(notebook):
 def test_setup_cell_loads_the_core_table(notebook):
     out = tagged(notebook)["setup"].outputs[0].text
     assert out.strip() == "Loaded: 234,715 respondents, 4 survey years"
+
+
+def test_q1_title_states_the_computed_values(figures, core):
+    t = use_share(core, ["exp_band"]).set_index(["exp_band", "year"])["share"]
+    title = plain(figures["fig-q1"].layout.title.text)
+    assert title == (
+        f"The experience gap in AI use closed: veterans rose from {t['20+', 2023]:.0%} "
+        f"to {t['20+', 2026]:.0%}, level with novices at {t['0-4', 2026]:.0%}"
+    )
+    assert numbers(title) == ["33%", "83%", "82%"]  # pinned: a data change must fail here
+    assert t["0-4", 2023] - t["20+", 2023] > 0.20  # there was a gap
+    assert abs(t["20+", 2026] - t["0-4", 2026]) < 0.02  # "closed", "level"
+
+
+def test_q1_plots_every_band_in_every_year(figures, core):
+    expected = use_share(core, ["exp_band"])
+    lines = {tr.name: tr for tr in figures["fig-q1"].data if tr.mode == "lines"}
+    assert set(lines) == set(EXP_BANDS) and expected["n"].min() >= MIN_GROUP
+    for band, tr in lines.items():
+        want = expected[expected["exp_band"] == band]
+        assert list(tr.x) == [2023, 2024, 2025, 2026]
+        assert list(tr.y) == pytest.approx(want["share"].tolist())
+
+
+def test_every_figure_follows_the_house_style(figures):
+    assert figures
+    for tag, fig in figures.items():
+        lay = fig.layout
+        assert (lay.width, lay.height) == (960, 540), tag
+        plotly_white = pio.templates["plotly_white"].layout.to_plotly_json()
+        assert lay.template.layout.to_plotly_json() == plotly_white, tag
+        assert (lay.font.family, lay.font.size) == ("Arial", 13), tag
+        assert lay.showlegend is False and lay.title.x == 0.01, tag
+        assert len(plain(lay.title.text)) <= 100, tag
+        assert lay.xaxis.showgrid is False and lay.yaxis.showgrid is False, tag
+        assert colours_used(fig) <= {BLUE, ORANGE, GREY, GREY_TEXT}, tag
+
+
+def test_figure_cells_type_no_data_values(notebook):
+    for tag, cell in tagged(notebook).items():
+        if tag.startswith("fig-"):
+            literals = [
+                n.value
+                for n in ast.walk(ast.parse(cell.source))
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            ]
+            assert [s for s in literals if numbers(s)] == [], tag
+
+
+def test_figure_cells_follow_the_three_step_pattern(notebook):
+    parts = (
+        "# ── Data prep ──",
+        "# Step 1: Plotly Express base chart",
+        "# Step 2: Customisation",
+        "px.",
+        'template="plotly_white"',
+    )
+    for tag, cell in tagged(notebook).items():
+        if tag.startswith("fig-"):
+            for part in parts:
+                assert part in cell.source, (tag, part)
+            assert cell.source.rstrip().endswith("fig.show()"), tag
+            titles = [
+                k.value
+                for n in ast.walk(ast.parse(cell.source))
+                if isinstance(n, ast.Call)
+                for k in n.keywords
+                if k.arg == "title"
+            ]
+            assert titles and all(isinstance(v, ast.JoinedStr) for v in titles), tag  # f-string

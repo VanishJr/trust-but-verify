@@ -165,6 +165,10 @@ def _pct(value: float) -> str:
     return f"{value:.1%}"
 
 
+def _whole(value: float) -> str:
+    return f"{value:.0%}"
+
+
 def _members(d: pd.DataFrame, ai_user: bool | None) -> pd.DataFrame:
     """Respondents of one year by their answer to the AI-use question (None: skipped it)."""
     if ai_user is None:
@@ -314,11 +318,54 @@ def _eda_readings(core: pd.DataFrame) -> Expected:
     }
 
 
+def _q1(core: pd.DataFrame) -> Expected:
+    """Q1: share of current AI users among everyone who answered the AI-use question."""
+    answered = core[core["ai_user"].notna()]
+    groups = answered.groupby(["exp_band", "year"], observed=True)["ai_user"]
+    use = groups.agg(n="count", share=lambda s: s.astype(bool).mean())
+    use = use[use["n"] >= MIN_N]
+    share = use["share"]
+    bands = core["exp_band"].cat.categories
+    novices, veterans = bands[0], bands[-1]
+    years = sorted(int(y) for y in use.index.get_level_values("year").unique())
+    first, before_last, last = years[0], years[-2], years[-1]
+    final = share.xs(last, level="year")
+
+    def answered_share(y: int) -> float:
+        return core.loc[core["year"] == y, "ai_user"].notna().mean()
+
+    return {
+        "fig-q1": [
+            # title: veterans first and last year, novices last year
+            _whole(share[veterans, first]),
+            _whole(share[veterans, last]),
+            _whole(share[novices, last]),
+            # labels at the first year, one per band
+            *(_whole(value) for value in share.xs(first, level="year")),
+            # the range at the last year, then the smallest group in the footnote
+            _whole(final.min()),
+            _whole(final.max()),
+            f"{use['n'].min():,}",
+        ],
+        "text-q1": [
+            _whole(share[novices, first]),
+            _whole(share[veterans, first]),
+            _whole(final.min()),
+            _whole(final.max()),
+            _pct(answered_share(last)),
+            _pct(answered_share(first)),
+            _whole(share[novices, before_last]),
+            _whole(share[novices, last]),
+        ],
+    }
+
+
 def expected_from_data(core: pd.DataFrame) -> Expected:
     """Every number the notebook shows, recomputed from `survey_core` and formatted as shown."""
     expected: Expected = {}
     expected.update(_eda(core))
     expected.update(_eda_readings(core))
+    expected.update(_q1(core))
     return expected
 
 
