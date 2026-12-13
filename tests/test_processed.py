@@ -52,3 +52,19 @@ def test_rebuild_matches_committed(tmp_path, raw_root):
             pd.read_parquet(PROCESSED / f"{name}.parquet"),
             obj=name,
         )
+
+
+def test_only_current_ai_users_were_asked_every_year(core):
+    users = core[core["ai_user"].fillna(False).astype(bool)]
+    non_users = core[core["ai_user"].eq(False).fillna(False)]
+
+    def asked(df, column):
+        return df.groupby("year")[column].agg(lambda s: s.notna().mean())
+
+    assert (asked(users, "attitude") > 0.99).all()
+    assert (asked(users, "trust").loc[[2023, 2024, 2025]] > 0.98).all()
+    assert (
+        asked(non_users, "attitude").loc[2026] < 0.001
+        and asked(non_users, "trust").loc[2024] < 0.001
+    )
+    assert asked(non_users, "attitude").loc[2025] > 0.98

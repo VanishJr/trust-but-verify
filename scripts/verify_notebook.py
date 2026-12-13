@@ -152,9 +152,173 @@ def check(nb: nbformat.NotebookNode, expected: Expected) -> list[str]:
     return _review(nb, expected)[0]
 
 
+# Parameters, not data. MIN_N is MIN_GROUP in the project package's metrics.py:
+# the smallest group whose share is shown.
+MIN_N = 100
+NOT_ASKED = "—"
+QUESTIONS = ["attitude", "trust"]
+FILLED_COLUMNS = ["age_band", "years_code", "role", "country", "ai_user", "attitude", "trust"]
+GROUPS = {"current AI users": True, "not users": False, "skipped the AI-use question": None}
+
+
+def _pct(value: float) -> str:
+    return f"{value:.1%}"
+
+
+def _members(d: pd.DataFrame, ai_user: bool | None) -> pd.DataFrame:
+    """Respondents of one year by their answer to the AI-use question (None: skipped it)."""
+    if ai_user is None:
+        return d[d["ai_user"].isna()]
+    return d[d["ai_user"].eq(ai_user).fillna(False).astype(bool)]
+
+
+def _eda(core: pd.DataFrame) -> Expected:
+    """The five exploratory tables, recomputed year by year."""
+    years = sorted(int(y) for y in core["year"].unique())
+    by_year = {y: core[core["year"] == y] for y in years}
+    trust_years = [y for y in years if by_year[y]["trust"].notna().any()]
+
+    sample, filled, asked, base, composition = {}, {}, {}, {}, {}
+    for y, d in by_year.items():
+        ai = d["ai_user"].dropna().astype(bool)
+        has_trust = d["trust"].notna().any()
+        countries = (d["iso2"].value_counts() >= MIN_N).sum()
+        sample[y] = {
+            "Respondents": f"{len(d):,}",
+            "Answered the AI-use question": _pct(len(ai) / len(d)),
+            "Current AI users (of those who answered)": _pct(ai.sum() / len(ai)),
+            "Answered the attitude question": _pct(d["attitude"].notna().sum() / len(d)),
+            "Answered the trust question": (
+                _pct(d["trust"].notna().sum() / len(d)) if has_trust else NOT_ASKED
+            ),
+            f"Countries with at least {MIN_N} respondents": f"{countries:,}",
+        }
+        filled[y] = {
+            column: _pct(d[column].notna().mean()) if d[column].notna().any() else NOT_ASKED
+            for column in FILLED_COLUMNS
+        }
+        asked[y] = {
+            f"{question.capitalize()}: {label}": (
+                _pct(_members(d, value)[question].notna().mean())
+                if d[question].notna().any()
+                else NOT_ASKED
+            )
+            for question in QUESTIONS
+            for label, value in GROUPS.items()
+        }
+        experience = d["exp_band"].dropna().astype(str)
+        age = d["age_band"].dropna().astype(str)
+        composition[y] = {
+            "Median years of coding": f"{d['years_code'].median():.0f}",
+            **{
+                f"Coding {band} years".replace("-", "–"): _pct((experience == band).mean())
+                for band in core["exp_band"].cat.categories
+            },
+            **{
+                f"Age {band}".replace("-", "–"): _pct((age == band).mean())
+                for band in core["age_band"].cat.categories
+            },
+        }
+    for y in trust_years:
+        d = by_year[y]
+        bases = {
+            "Everyone who answered": d,
+            "Current AI users": _members(d, True),
+            "Not users": _members(d, False),
+        }
+        base[y] = {}
+        for label, members in bases.items():
+            answers = members["distrust"].dropna().astype(bool)
+            base[y][label] = _pct(answers.mean()) if len(answers) >= MIN_N else NOT_ASKED
+
+    return {
+        "eda-sample": pd.DataFrame(sample),
+        "eda-missing": pd.DataFrame(filled),
+        "eda-asked": pd.DataFrame(asked),
+        "eda-base": pd.DataFrame(base),
+        "eda-composition": pd.DataFrame(composition),
+    }
+
+
+def _eda_readings(core: pd.DataFrame) -> Expected:
+    """The numbers quoted in the readings under the exploratory tables, recomputed on their own."""
+    years = sorted(int(y) for y in core["year"].unique())
+    by_year = {y: core[core["year"] == y] for y in years}
+    trust_years = [y for y in years if by_year[y]["trust"].notna().any()]
+    first, second, last = years[0], years[1], years[-1]
+
+    def filled(column: str, y: int) -> float:
+        return by_year[y][column].notna().mean()
+
+    def answered(question: str, ai_user: bool, y: int) -> float:
+        return _members(by_year[y], ai_user)[question].notna().mean()
+
+    def countries(y: int) -> int:
+        return (by_year[y]["iso2"].value_counts() >= MIN_N).sum()
+
+    def distrust(members: pd.DataFrame) -> float:
+        return members["distrust"].dropna().astype(bool).mean()
+
+    def band_share(column: str, band: str, y: int) -> float:
+        bands = by_year[y][column].dropna().astype(str)
+        return (bands == band).mean()
+
+    def median_years(y: int) -> str:
+        return f"{by_year[y]['years_code'].median():.0f}"
+
+    most_experienced = core["exp_band"].cat.categories[-1]
+    youngest = core["age_band"].cat.categories[0]
+    return {
+        "text-eda-sample": [
+            f"{len(by_year[first]):,}",
+            f"{len(by_year[last]):,}",
+            _pct(filled("ai_user", first)),
+            _pct(filled("ai_user", last)),
+            _pct(filled("attitude", last)),
+            _pct(min(filled("attitude", y) for y in years[:-1])),
+            str(MIN_N),
+            f"{countries(first):,}",
+            f"{countries(last):,}",
+        ],
+        "text-eda-missing": [
+            _pct(min(filled("age_band", y) for y in years)),
+            _pct(min(filled("role", y) for y in years)),
+            _pct(filled("country", first)),
+            _pct(filled("country", last)),
+            _pct(filled("years_code", first)),
+            _pct(filled("years_code", last)),
+        ],
+        "text-eda-asked": [
+            _pct(min(answered("attitude", True, y) for y in years)),
+            _pct(min(answered("trust", True, y) for y in trust_years)),
+            _pct(answered("attitude", False, first)),
+            _pct(answered("attitude", False, second)),
+        ],
+        "text-eda-base": [
+            _pct(distrust(by_year[trust_years[0]])),
+            _pct(distrust(by_year[trust_years[-1]])),
+            _pct(distrust(_members(by_year[trust_years[0]], True))),
+            _pct(distrust(_members(by_year[trust_years[-1]], True))),
+            _pct(distrust(_members(by_year[trust_years[-1]], False))),
+            _pct(distrust(by_year[second])),
+        ],
+        "text-eda-composition": [
+            median_years(first),
+            median_years(last),
+            _pct(band_share("exp_band", most_experienced, first)),
+            _pct(band_share("exp_band", most_experienced, last)),
+            _pct(band_share("age_band", youngest, first)),
+            _pct(band_share("age_band", youngest, last)),
+        ],
+        "text-eda-rules": [str(MIN_N)],
+    }
+
+
 def expected_from_data(core: pd.DataFrame) -> Expected:
     """Every number the notebook shows, recomputed from `survey_core` and formatted as shown."""
     expected: Expected = {}
+    expected.update(_eda(core))
+    expected.update(_eda_readings(core))
     return expected
 
 
