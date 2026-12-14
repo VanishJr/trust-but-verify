@@ -5,15 +5,20 @@ here from the processed survey table with plain pandas; this script does not imp
 project package, so a bug there cannot hide itself.
 
 Rules:
-- A markdown cell's numbers must equal the numbers registered under its tag
-  (no tag, or no entry: it must contain none).
-- A `fig-*` cell's numbers (title, annotations, trace labels) must equal its entry.
+- A markdown cell's numbers must equal the numbers registered under its tag, in the same
+  order (no tag, or no entry: it must contain none).
+- The `setup` cell's printed numbers must equal its entry, in the same order.
+- A `fig-*` cell's numbers (title, annotations, trace labels, axis titles, hover text) must
+  equal its entry, in any order.
 - An `eda-*` cell's displayed table must equal its entry, cell by cell, as text.
+- A code cell shows only what a rule above reads: `setup` one printed line, `eda-*` one table,
+  `fig-*` one figure, any other code cell nothing.
 - Every registered tag must exist in the notebook.
 
 Usage: `make verify` (after `make notebook`).
 """
 
+import html
 import re
 import sys
 from collections import Counter
@@ -22,7 +27,7 @@ from io import StringIO
 import nbformat
 import pandas as pd
 
-from notebook_io import ROOT, figure, figure_texts, load, table_html
+from notebook_io import PLOTLY_MIME, ROOT, figure, figure_texts, load, table_html
 
 Expected = dict[str, list[str] | pd.DataFrame]
 
@@ -52,13 +57,14 @@ _NUMBER = re.compile(r"(?<![\w.#])\d+(?:,\d{3})*(?:\.\d+)?%?")
 
 def numbers(text: str) -> list[str]:
     """The data numbers in a text, in order."""
+    text = html.unescape(text)  # "&#53;&#48;%" shows as "50%"
     for pattern in [*_REMOVED_FIRST, *CONSTANTS]:
         text = re.sub(pattern, " ", text, flags=re.DOTALL)
     return _NUMBER.findall(text)
 
 
-def _compare(name: str, found: list[str], want: list[str]) -> list[str]:
-    """Problems when `found` and `want` differ as multisets."""
+def _compare(name: str, found: list[str], want: list[str], ordered: bool = False) -> list[str]:
+    """Problems when `found` and `want` differ as multisets, or (`ordered`) in order."""
     remaining = Counter(want)
     unverified = []
     for number in found:
@@ -72,7 +78,37 @@ def _compare(name: str, found: list[str], want: list[str]) -> list[str]:
         problems.append(f"{name}: unverified numbers {unverified}")
     if missing:
         problems.append(f"{name}: expected numbers not shown {missing}")
+    if ordered and not problems and found != want:
+        problems.append(f"{name}: numbers in the wrong order: shown {found}, expected {want}")
     return problems
+
+
+# What each kind of code cell may show; any other output is read by no check.
+_SHOWS = {"setup": "stream", "eda-": "table", "fig-": "figure"}
+
+
+def _kind(output: nbformat.NotebookNode) -> str:
+    if output.output_type == "stream":
+        return "stream"
+    data = output.get("data", {})
+    if PLOTLY_MIME in data:
+        return "figure"
+    if "text/html" in data:
+        return "table"
+    return output.output_type
+
+
+def _unread_output(name: str, tag: str | None, cell: nbformat.NotebookNode) -> list[str]:
+    """A problem when a code cell shows more, or something else, than its rule reads."""
+    shows = next((k for prefix, k in _SHOWS.items() if (tag or "").startswith(prefix)), None)
+    kinds = [_kind(output) for output in cell.get("outputs", [])]
+    unread = [k for k in kinds if k != shows] + [shows] * max(kinds.count(shows) - 1, 0)
+    if not unread:
+        return []
+    return [
+        f"{name}: shows output that no check reads ({', '.join(unread)}); "
+        "tag it setup, eda-* or fig-*, or remove the output"
+    ]
 
 
 def _read_table(html: str) -> pd.DataFrame:
@@ -110,20 +146,28 @@ def _review(nb: nbformat.NotebookNode, expected: Expected) -> tuple[list[str], d
         present.update(tags)
         name = tag or f"{cell.cell_type} cell {index}"
         want = expected.get(tag, []) if tag else []
+        if cell.cell_type == "code":
+            problems += _unread_output(name, tag, cell)
 
-        if cell.cell_type == "markdown" or (tag or "").startswith("fig-"):
+        if cell.cell_type == "markdown" or (tag or "").startswith("fig-") or tag == "setup":
             if isinstance(want, pd.DataFrame):
                 problems.append(f"{name}: a table is registered, but the cell shows text")
                 continue
             if cell.cell_type == "markdown":
                 found = numbers(cell.source)
+            elif tag == "setup":
+                streams = [o for o in cell.get("outputs", []) if o.output_type == "stream"]
+                found = [n for output in streams for n in numbers(output.text)]
             else:
                 try:
                     found = [n for text in figure_texts(figure(cell)) for n in numbers(text)]
                 except ValueError as error:
                     problems.append(str(error))
                     continue
-            cell_problems = _compare(name, found, want)
+            # Prose and printed lines are read in order; a figure's texts have no reading order.
+            cell_problems = _compare(
+                name, found, want, ordered=not tag or not tag.startswith("fig-")
+            )
         elif (tag or "").startswith("eda-"):
             if not isinstance(want, pd.DataFrame):
                 problems.append(f"{name}: no expected table registered")
@@ -175,6 +219,11 @@ def _members(d: pd.DataFrame, ai_user: bool | None) -> pd.DataFrame:
     if ai_user is None:
         return d[d["ai_user"].isna()]
     return d[d["ai_user"].eq(ai_user).fillna(False).astype(bool)]
+
+
+def _setup(core: pd.DataFrame) -> Expected:
+    """The line the setup cell prints after loading the table."""
+    return {"setup": [f"{len(core):,}", f"{core['year'].nunique()}"]}
 
 
 def _eda(core: pd.DataFrame) -> Expected:
@@ -335,6 +384,13 @@ def _q1(core: pd.DataFrame) -> Expected:
     def answered_share(y: int) -> float:
         return core.loc[core["year"] == y, "ai_user"].notna().mean()
 
+    def answered_in_band(band: str, y: int) -> float:
+        members = core[(core["year"] == y) & (core["exp_band"] == band)]
+        return members["ai_user"].notna().mean()
+
+    def gap_points(y: int) -> str:
+        return f"{(share[novices, y] - share[veterans, y]) * 100:.0f}"
+
     return {
         "fig-q1": [
             # title: veterans first and last year, novices last year
@@ -351,10 +407,17 @@ def _q1(core: pd.DataFrame) -> Expected:
         "text-q1": [
             _whole(share[novices, first]),
             _whole(share[veterans, first]),
+            # the gap in points while the question stayed the same
+            gap_points(first),
+            gap_points(before_last),
             _whole(final.min()),
             _whole(final.max()),
             _pct(answered_share(last)),
             _pct(answered_share(first)),
+            # the last step came with the 2026 question, which fewer novices answered
+            gap_points(before_last),
+            _pct(answered_in_band(novices, last)),
+            _pct(answered_in_band(veterans, last)),
             _whole(share[novices, before_last]),
             _whole(share[novices, last]),
         ],
@@ -372,7 +435,7 @@ def _q2(core: pd.DataFrame) -> Expected:
     bands = core["age_band"].cat.categories
     youngest, oldest = bands[0], bands[-1]
     years = sorted(int(y) for y in favourable.index.get_level_values("year").unique())
-    first, last = years[0], years[-1]
+    first, before_last, last = years[0], years[-2], years[-1]
     start = share.xs(first, level="year")
     everyone_last = answered.loc[answered["year"] == last, "favourable"].astype(bool).mean()
 
@@ -397,6 +460,12 @@ def _q2(core: pd.DataFrame) -> Expected:
             _whole(share[oldest, first]),
             _whole(share[oldest, last]),
             f"{favourable['n'].xs(oldest, level='age_band').min():,}",
+            # the biggest drop of the youngest came with the 2026 question
+            _whole(share[youngest, before_last]),
+            _whole(share[youngest, last]),
+            # but they were already less favourable on the old question
+            _whole(share[youngest, before_last]),
+            _whole(share[oldest, before_last]),
             _whole(everyone_last),
         ],
     }
@@ -440,6 +509,7 @@ def _q3(core: pd.DataFrame) -> Expected:
 def expected_from_data(core: pd.DataFrame) -> Expected:
     """Every number the notebook shows, recomputed from `survey_core` and formatted as shown."""
     expected: Expected = {}
+    expected.update(_setup(core))
     expected.update(_eda(core))
     expected.update(_eda_readings(core))
     expected.update(_q1(core))

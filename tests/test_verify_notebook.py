@@ -29,6 +29,12 @@ def table_cell(df, tag):
     return nbformat.v4.new_code_cell("shown", metadata={"tags": [tag]}, outputs=[output])
 
 
+def printed(text, tag=None):
+    output = nbformat.v4.new_output("stream", name="stdout", text=text)
+    metadata = {"tags": [tag]} if tag else {}
+    return nbformat.v4.new_code_cell("print(text)", metadata=metadata, outputs=[output])
+
+
 def test_untagged_prose_with_a_number_is_a_problem():
     assert check(nb(md("Distrust reached 37% in 2025.")), {}) == [
         "markdown cell 0: unverified numbers ['37%']"
@@ -37,9 +43,16 @@ def test_untagged_prose_with_a_number_is_a_problem():
 
 def test_tagged_prose_must_match_the_recomputed_numbers():
     cell = md("Distrust rose from 24% to 37% (n = 1,281).", tag="text-x")
-    assert check(nb(cell), {"text-x": ["1,281", "37%", "24%"]}) == []
+    assert check(nb(cell), {"text-x": ["24%", "37%", "1,281"]}) == []
     assert check(nb(cell), {"text-x": ["24%", "38%", "1,281"]}) != []
     assert check(nb(cell), {"text-x": ["24%", "37%"]}) != []  # 1,281 is unverified
+
+
+def test_swapped_numbers_in_prose_are_a_problem():
+    cell = md("In 2023, 33% of novices used AI tools, against 58% of veterans.", tag="text-x")
+    assert check(nb(cell), {"text-x": ["58%", "33%"]}) == [
+        "text-x: numbers in the wrong order: shown ['33%', '58%'], expected ['58%', '33%']"
+    ]
 
 
 def test_labels_code_and_links_are_not_data():
@@ -56,6 +69,10 @@ def test_a_band_label_in_the_plural_is_not_data():
     assert numbers("18–245 and 18–24s1") != []
 
 
+def test_an_html_entity_is_read_as_the_character_it_shows():
+    assert numbers("&#53;&#48;% of veterans, 18&ndash;24s") == ["50%"]
+
+
 def test_html_and_format_specs_are_not_data():
     assert numbers('<span style="color:#E07B39"><b>veterans</b></span> rose to 83%<br>') == ["83%"]
     assert numbers(".0%") == [] and numbers("%{y:.1%}") == []
@@ -67,6 +84,41 @@ def test_figure_title_annotations_and_labels_are_checked():
     cell = fig_cell(fig, "fig-x")
     assert check(nb(cell), {"fig-x": ["41%", "41%", "2,472"]}) == []
     assert check(nb(cell), {"fig-x": ["41%", "2,472"]}) != []
+
+
+def test_axis_titles_and_hover_text_are_checked():
+    fig = px.line(x=[1, 2], y=[1, 2], labels={"y": "Share using AI tools (mean 78%)"})
+    fig.update_traces(hovertemplate="%{x}: 51%")
+    assert check(nb(fig_cell(fig, "fig-x")), {"fig-x": []}) == [
+        "fig-x: unverified numbers ['78%', '51%']"
+    ]
+
+
+def test_output_of_a_cell_no_check_reads_is_a_problem():
+    untagged = printed("Veterans who distrust AI output in 2025: 52%\n")
+    assert check(nb(untagged), {}) == [
+        "code cell 0: shows output that no check reads (stream); "
+        "tag it setup, eda-* or fig-*, or remove the output"
+    ]
+    other_tag = table_cell(pd.DataFrame({"2025": ["46.0%"]}, index=["20+"]), "tbl-q3")
+    assert check(nb(other_tag), {}) != []
+
+
+def test_a_print_in_a_figure_or_table_cell_is_a_problem():
+    figure_cell = fig_cell(px.line(x=[1], y=[1]), "fig-x")
+    figure_cell.outputs.insert(0, printed("51%\n").outputs[0])
+    assert check(nb(figure_cell), {"fig-x": []}) != []
+    table = pd.DataFrame({"2023": ["98.6%"]}, index=["ai_user"])
+    shown = table_cell(table, "eda-x")
+    shown.outputs.append(printed("51%\n").outputs[0])
+    assert check(nb(shown), {"eda-x": table}) != []
+
+
+def test_setup_output_must_match_the_recomputed_numbers():
+    cell = printed("Loaded: 234,715 respondents, 4 survey years\n", tag="setup")
+    assert check(nb(cell), {"setup": ["234,715", "4"]}) == []
+    assert check(nb(cell), {"setup": ["234,716", "4"]}) != []
+    assert check(nb(cell), {}) != []  # the setup numbers must be registered
 
 
 def test_table_must_equal_the_recomputed_table():

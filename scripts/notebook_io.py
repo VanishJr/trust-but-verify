@@ -80,12 +80,25 @@ def plain(text: str) -> str:
     return re.sub(r"<[^>]*>", "", text)
 
 
+def _items(value) -> list[str]:
+    """A text property that holds one string or an array of them, as a list of strings."""
+    items = [value] if isinstance(value, str) else list(value or [])
+    return [str(item) for item in items if item not in (None, "")]
+
+
 def figure_texts(fig: go.Figure) -> list[str]:
-    """Every text a reader sees on a figure: title, annotations, trace labels, in that order."""
+    """Every text a reader sees on a figure, in this order: title, annotations, trace labels,
+    axis titles and tick texts, hover text of the traces that show any."""
     texts = [fig.layout.title.text or ""]
     texts += [annotation.text or "" for annotation in fig.layout.annotations]
     for trace in fig.data:
-        text = getattr(trace, "text", None)
-        items = [text] if isinstance(text, str) else list(text or [])
-        texts += [str(item) for item in items if item not in (None, "")]
+        texts += _items(getattr(trace, "text", None))
+    for key in fig.layout.to_plotly_json():
+        if re.fullmatch(r"[xy]axis\d*", key):
+            axis = fig.layout[key]
+            texts += _items(axis.title.text) + _items(axis.ticktext)
+    for trace in fig.data:
+        if getattr(trace, "hoverinfo", None) != "skip":
+            texts += _items(getattr(trace, "hovertemplate", None))
+            texts += _items(getattr(trace, "hovertext", None))
     return [plain(text) for text in texts]

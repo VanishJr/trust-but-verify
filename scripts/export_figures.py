@@ -2,21 +2,27 @@
 
 Works on the stored outputs: one PNG per `fig-*` cell, named after the tag without `fig-`,
 1920x1080 (the 960x540 notebook figure at scale 2, so the slide shows the same layout).
-PNGs in the output folder that no longer have a figure are deleted.
+PNGs in the output folder that no longer have a figure are deleted. `manifest.json` records,
+per PNG, a hash of the stored figure it was made from and a hash of the PNG itself, so a test
+without Chrome can tell when a PNG is stale or was replaced.
 
 Usage: `make figures` (after `make notebook`; needs Chrome, see `make chrome`).
 """
 
+import hashlib
+import json
 import sys
 from pathlib import Path
 
+import nbformat
 import plotly.io as pio
 
-from notebook_io import NOTEBOOK, ROOT, figure, load, tagged
+from notebook_io import NOTEBOOK, PLOTLY_MIME, ROOT, figure, load, tagged
 
 SIZE = (960, 540)
 SCALE = 2
 FIGURES = ROOT / "reports/figures"
+MANIFEST = "manifest.json"
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -30,27 +36,42 @@ def png_size(path: Path) -> tuple[int, int]:
     return int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")
 
 
+def figure_hash(cell: nbformat.NotebookNode) -> str:
+    """SHA-256 of everything a figure cell stores: the Plotly JSON and the notebook's PNG copy."""
+    for output in cell.get("outputs", []):
+        if PLOTLY_MIME in output.get("data", {}):
+            stored = json.dumps(output["data"], sort_keys=True, ensure_ascii=False)
+            return hashlib.sha256(stored.encode("utf-8")).hexdigest()
+    raise ValueError("no figure output, run make notebook")
+
+
+def file_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def export(notebook: Path = NOTEBOOK, out: Path = FIGURES) -> list[Path]:
     """Write one PNG per figure cell and return their paths, in notebook order."""
     figures = {
-        tag.removeprefix("fig-"): (tag, figure(cell))
+        tag.removeprefix("fig-"): (tag, cell, figure(cell))
         for tag, cell in tagged(load(notebook)).items()
         if tag.startswith("fig-")
     }
-    for tag, fig in figures.values():
+    for tag, _, fig in figures.values():
         size = (fig.layout.width, fig.layout.height)
         if size != SIZE:
             raise ValueError(f"{tag}: figure is {size[0]}x{size[1]}, expected 960x540")
 
     out.mkdir(parents=True, exist_ok=True)
-    written = []
-    for name, (_, fig) in figures.items():
+    written, manifest = [], {}
+    for name, (_, cell, fig) in figures.items():
         path = out / f"{name}.png"
         pio.write_image(fig, path, width=SIZE[0], height=SIZE[1], scale=SCALE)
         written.append(path)
+        manifest[name] = {"figure": figure_hash(cell), "png": file_hash(path)}
     for stale in out.glob("*.png"):
         if stale not in written:
             stale.unlink()
+    (out / MANIFEST).write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     return written
 
 

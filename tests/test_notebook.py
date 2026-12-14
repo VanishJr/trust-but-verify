@@ -4,6 +4,7 @@ import ast
 import re
 
 import nbformat
+import plotly.express as px
 import plotly.io as pio
 import pytest
 
@@ -44,6 +45,31 @@ def colours_used(fig) -> set[str]:
     for text in texts:
         colours |= {c.strip() for c in re.findall(r"color:\s*([^;\"'>]+)", text)}
     return colours
+
+
+def value_labels(fig) -> list[tuple[str, bool]]:
+    """Every label on a figure that shows one percentage at a data point, and whether the
+    share at that point, rounded the same way, is that percentage."""
+    placed = [
+        (plain(a.text or ""), [a.x, a.y])
+        for a in fig.layout.annotations
+        if a.xref in (None, "x") and a.yref in (None, "y")
+    ]
+    for trace in fig.data:
+        if trace.text is not None and not isinstance(trace.text, str):
+            placed += [
+                (plain(str(t)), [x, y])
+                for t, x, y in zip(trace.text, trace.x, trace.y, strict=True)
+            ]
+    labels = []
+    for text, point in placed:
+        found = numbers(text)
+        if len(found) != 1 or not found[0].endswith("%"):
+            continue
+        decimals = len(found[0].rstrip("%").partition(".")[2])
+        shares = [v for v in point if isinstance(v, (int, float)) and 0 <= v <= 1]
+        labels.append((text, any(f"{v:.{decimals}%}" == found[0] for v in shares)))
+    return labels
 
 
 def test_notebook_is_valid_and_run_top_to_bottom(notebook):
@@ -106,6 +132,14 @@ def test_q1_plots_every_band_in_every_year(figures, core):
         assert list(tr.y) == pytest.approx(want["share"].tolist())
 
 
+def test_q1_gap_was_still_open_before_the_question_changed(core):
+    t = use_share(core, ["exp_band"]).set_index(["exp_band", "year"])["share"]
+    assert t["0-4", 2025] - t["20+", 2025] > 0.10  # the last step to "level" came in 2026
+    answered = core[core["year"] == 2026].groupby("exp_band", observed=True)["ai_user"]
+    answered = answered.agg(lambda s: s.notna().mean())
+    assert answered["0-4"] < answered["20+"]  # "fewer novices than veterans answered"
+
+
 def test_q2_title_states_the_computed_values(figures, core):
     t = user_trend(core, "favourable", ["age_band"]).set_index(["age_band", "year"])["share"]
     title = plain(figures["fig-q2"].layout.title.text)
@@ -132,6 +166,13 @@ def test_q2_uses_ai_users_only_and_every_band(figures, core):
     everyone = share(core, "favourable", ["year", "age_band"])
     everyone = everyone.set_index(["age_band", "year"])["share"]
     assert abs(everyone["18-24", 2025] - lines["18-24"].y[2]) > 0.02  # the wrong base would show
+
+
+def test_q2_young_were_cooler_before_the_question_changed(core):
+    t = user_trend(core, "favourable", ["age_band"]).set_index(["age_band", "year"])["share"]
+    young = t.xs("18-24", level="age_band")
+    assert young.diff().idxmin() == 2026  # "the biggest drop came with this change"
+    assert t["18-24", 2025] < t["65+", 2025]  # "already less favourable before it"
 
 
 def test_q3_title_states_the_computed_values(figures, core):
@@ -170,6 +211,31 @@ def test_every_figure_follows_the_house_style(figures):
         assert len(plain(lay.title.text)) <= 100, tag
         assert lay.xaxis.showgrid is False and lay.yaxis.showgrid is False, tag
         assert colours_used(fig) <= {BLUE, ORANGE, GREY, GREY_TEXT}, tag
+
+
+def test_a_label_away_from_its_value_is_found():
+    fig = px.line(x=[2023, 2026], y=[0.583, 0.824])
+    fig.add_annotation(x=2023, y=0.583, text="0–4 years  58%")
+    fig.add_annotation(x=2023, y=0.330, text="20+ years  58%")
+    fig.add_annotation(x=2026, y=0.824, text="All bands 82%–85%")  # a range is not one value
+    fig.add_annotation(text="n = 1,281", xref="paper", yref="paper", x=0, y=-0.1)
+    assert value_labels(fig) == [("0–4 years  58%", True), ("20+ years  58%", False)]
+    dots = px.scatter(x=[0.169, 0.41], y=["0–4 years", "20+ years"], text=["17%", "17%"])
+    assert value_labels(dots) == [("17%", True), ("17%", False)]
+
+
+def test_value_labels_sit_at_their_values(figures):
+    for tag, fig in figures.items():
+        labels = value_labels(fig)
+        assert labels and [text for text, right in labels if not right] == [], tag
+
+
+def test_attitude_and_trust_charts_use_user_trend(notebook):
+    # The notebook says every cross-year attitude or trust chart is computed with user_trend.
+    columns = re.compile(r"[\"'](favourable|distrust|attitude|trust)[\"']")
+    for tag, cell in tagged(notebook).items():
+        if tag.startswith("fig-") and columns.search(cell.source):
+            assert "user_trend(" in cell.source and ".groupby(" not in cell.source, tag
 
 
 def test_figure_cells_type_no_data_values(notebook):

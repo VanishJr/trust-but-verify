@@ -6,8 +6,8 @@ import nbformat
 import plotly.express as px
 import pytest
 
-from export_figures import FIGURES, export, png_size
-from notebook_io import PLOTLY_MIME, tagged
+from export_figures import FIGURES, MANIFEST, export, figure_hash, file_hash, png_size
+from notebook_io import PLOTLY_MIME, load, tagged
 
 
 def notebook_file(tmp_path, **figs):
@@ -40,7 +40,17 @@ def test_export_removes_pngs_without_a_figure(tmp_path, chrome):
     out.mkdir()
     (out / "old.png").write_bytes(b"x")
     export(notebook_file(tmp_path, demo=px.line(x=[1], y=[1], width=960, height=540)), out)
-    assert sorted(p.name for p in out.iterdir()) == ["demo.png"]
+    assert sorted(p.name for p in out.iterdir()) == ["demo.png", MANIFEST]
+
+
+@pytest.mark.chrome
+def test_export_records_what_each_png_was_made_from(tmp_path, chrome):
+    path = notebook_file(tmp_path, demo=px.line(x=[1, 2], y=[1, 2], width=960, height=540))
+    out = tmp_path / "out"
+    export(path, out)
+    cell = tagged(load(path))["fig-demo"]
+    recorded = json.loads((out / MANIFEST).read_text())
+    assert recorded == {"demo": {"figure": figure_hash(cell), "png": file_hash(out / "demo.png")}}
 
 
 def test_export_refuses_a_figure_that_is_not_16_9(tmp_path):
@@ -55,3 +65,12 @@ def test_committed_pngs_match_the_notebook_figures(notebook):
     )
     assert sorted(p.name for p in FIGURES.glob("*.png")) == names
     assert all(png_size(FIGURES / name) == (1920, 1080) for name in names)
+
+
+def test_committed_pngs_were_made_from_the_current_figures(notebook):
+    recorded = json.loads((FIGURES / MANIFEST).read_text())
+    cells = {t.removeprefix("fig-"): c for t, c in tagged(notebook).items() if t.startswith("fig-")}
+    assert sorted(recorded) == sorted(cells)
+    for name, cell in cells.items():
+        assert recorded[name]["figure"] == figure_hash(cell), f"{name}: run make figures"
+        assert recorded[name]["png"] == file_hash(FIGURES / f"{name}.png"), f"{name}.png changed"
