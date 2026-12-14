@@ -1,13 +1,22 @@
+import pycountry
 import pytest
 
 from trust_but_verify.innovation_graph import build_innovation_graph
-from trust_but_verify.mappings import load_countries, load_languages
+from trust_but_verify.mappings import load_countries, load_iso3, load_languages
 from trust_but_verify.survey import RAW_FILES, build_2026_multi, build_core, read_columns
 
 
 def test_countries_keep_namibia_and_leave_nomadic_unmapped():
     countries = load_countries()
     assert countries["Namibia"] == "NA" and countries["Nomadic"] is None
+
+
+def test_iso3_codes_match_pycountry():
+    iso3 = load_iso3()
+    codes = {code for code in load_countries().values() if code}
+    assert set(iso3) == codes - {"XK"}  # Kosovo has no ISO 3166 code
+    assert all(pycountry.countries.get(alpha_2=a2).alpha_3 == a3 for a2, a3 in iso3.items())
+    assert iso3["NA"] == "NAM"
 
 
 @pytest.mark.raw

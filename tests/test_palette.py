@@ -1,12 +1,28 @@
 import pytest
 
 from trust_but_verify import palette
-from trust_but_verify.palette import AGE_COLOURS, BLUE, EXPERIENCE_COLOURS, GREY, ORANGE, YELLOW
+from trust_but_verify.palette import (
+    AGE_COLOURS,
+    BLUE,
+    EXPERIENCE_COLOURS,
+    GREY,
+    LIGHT_BLUE,
+    LIGHT_GREY,
+    ORANGE,
+    PALE_GREY,
+    YELLOW,
+)
 from trust_but_verify.survey import AGE_BANDS, EXP_BANDS
 
 
 def test_course_palette_values():
     assert (BLUE, ORANGE, YELLOW, GREY) == ("#2E75B6", "#E07B39", "#F5C842", "#AAAAAA")
+
+
+def test_tints_for_context_and_scales():
+    assert (LIGHT_GREY, PALE_GREY, LIGHT_BLUE) == ("#D9D9D9", "#EEEEEE", "#D5E3F0")
+    blue = [int(BLUE[i : i + 2], 16) for i in (1, 3, 5)]
+    assert LIGHT_BLUE == "#" + "".join(f"{round(c + 0.8 * (255 - c)):02X}" for c in blue)
 
 
 def test_every_band_has_a_colour():
