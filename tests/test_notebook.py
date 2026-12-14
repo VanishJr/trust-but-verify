@@ -8,9 +8,9 @@ import plotly.io as pio
 import pytest
 
 from notebook_io import NOTEBOOK, PLOTLY_MIME, plain, tagged
-from trust_but_verify.metrics import MIN_GROUP, use_share
+from trust_but_verify.metrics import MIN_GROUP, share, use_share, user_trend
 from trust_but_verify.palette import BLUE, GREY, GREY_TEXT, ORANGE
-from trust_but_verify.survey import EXP_BANDS
+from trust_but_verify.survey import AGE_BANDS, EXP_BANDS
 from verify_notebook import numbers
 
 
@@ -104,6 +104,34 @@ def test_q1_plots_every_band_in_every_year(figures, core):
         want = expected[expected["exp_band"] == band]
         assert list(tr.x) == [2023, 2024, 2025, 2026]
         assert list(tr.y) == pytest.approx(want["share"].tolist())
+
+
+def test_q2_title_states_the_computed_values(figures, core):
+    t = user_trend(core, "favourable", ["age_band"]).set_index(["age_band", "year"])["share"]
+    title = plain(figures["fig-q2"].layout.title.text)
+    assert title == (
+        f"The young cooled most on AI: {t['18-24', 2026]:.0%} of 18–24s were favourable in 2026, "
+        f"against {t['65+', 2026]:.0%} of those 65+"
+    )
+    assert numbers(title) == ["49%", "75%"]  # pinned: a data change must fail here
+    drop = t.xs(2023, level="year") - t.xs(2026, level="year")
+    assert drop.idxmax() == "18-24"  # "cooled most"
+    assert t.xs(2026, level="year").is_monotonic_increasing  # older bands stayed warmer
+    first = t.xs(2023, level="year")
+    assert first.max() - first.min() < 0.02  # "every age band at"
+
+
+def test_q2_uses_ai_users_only_and_every_band(figures, core):
+    expected = user_trend(core, "favourable", ["age_band"])
+    lines = {tr.name: tr for tr in figures["fig-q2"].data if tr.mode == "lines"}
+    assert set(lines) == set(AGE_BANDS) and expected["n"].min() >= MIN_GROUP
+    for band, tr in lines.items():
+        want = expected[expected["age_band"] == band]
+        assert list(tr.x) == [2023, 2024, 2025, 2026]
+        assert list(tr.y) == pytest.approx(want["share"].tolist())
+    everyone = share(core, "favourable", ["year", "age_band"])
+    everyone = everyone.set_index(["age_band", "year"])["share"]
+    assert abs(everyone["18-24", 2025] - lines["18-24"].y[2]) > 0.02  # the wrong base would show
 
 
 def test_every_figure_follows_the_house_style(figures):

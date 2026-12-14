@@ -50,6 +50,12 @@ def test_labels_code_and_links_are_not_data():
     assert numbers(text) == []
 
 
+def test_a_band_label_in_the_plural_is_not_data():
+    assert numbers("favourable among 18–24s and 0-4s") == []
+    assert numbers("49% of 18–24s, against 75% of those 65+") == ["49%", "75%"]
+    assert numbers("18–245 and 18–24s1") != []
+
+
 def test_html_and_format_specs_are_not_data():
     assert numbers('<span style="color:#E07B39"><b>veterans</b></span> rose to 83%<br>') == ["83%"]
     assert numbers(".0%") == [] and numbers("%{y:.1%}") == []

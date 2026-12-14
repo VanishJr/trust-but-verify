@@ -33,7 +33,8 @@ _OPEN_ENDED = ["65+", "20+"]
 CONSTANTS = [
     r"(?<![\w.,#])202[3-6](?![\d%])",  # survey years
     r"\bQ(?:10|[1-9])\b",  # question numbers
-    *[rf"(?<![\w.,]){a}[-–]{b}(?![\w%])" for a, b in (r.split("-") for r in _RANGES)],
+    # a range label, also in the plural ("18–24s")
+    *[rf"(?<![\w.,]){a}[-–]{b}s?(?![\w%])" for a, b in (r.split("-") for r in _RANGES)],
     *[rf"(?<![\w.,]){label[:-1]}\+" for label in _OPEN_ENDED],
     r"ODbL 1\.0",
     r"CC0 1\.0",
@@ -360,12 +361,54 @@ def _q1(core: pd.DataFrame) -> Expected:
     }
 
 
+def _q2(core: pd.DataFrame) -> Expected:
+    """Q2: favourable share among current AI users who answered the attitude question."""
+    users = core[core["ai_user"].fillna(False).astype(bool)]
+    answered = users[users["favourable"].notna()]
+    groups = answered.groupby(["age_band", "year"], observed=True)["favourable"]
+    favourable = groups.agg(n="count", share=lambda s: s.astype(bool).mean())
+    favourable = favourable[favourable["n"] >= MIN_N]
+    share = favourable["share"]
+    bands = core["age_band"].cat.categories
+    youngest, oldest = bands[0], bands[-1]
+    years = sorted(int(y) for y in favourable.index.get_level_values("year").unique())
+    first, last = years[0], years[-1]
+    start = share.xs(first, level="year")
+    everyone_last = answered.loc[answered["year"] == last, "favourable"].astype(bool).mean()
+
+    return {
+        "fig-q2": [
+            # title: youngest and oldest at the last year
+            _whole(share[youngest, last]),
+            _whole(share[oldest, last]),
+            # labels at the last year, youngest and oldest
+            _whole(share[youngest, last]),
+            _whole(share[oldest, last]),
+            # the range at the first year, then the smallest group in the footnote
+            _whole(start.min()),
+            _whole(start.max()),
+            f"{favourable['n'].min():,}",
+        ],
+        "text-q2": [
+            _whole(start.min()),
+            _whole(start.max()),
+            _whole(share[youngest, first]),
+            _whole(share[youngest, last]),
+            _whole(share[oldest, first]),
+            _whole(share[oldest, last]),
+            f"{favourable['n'].xs(oldest, level='age_band').min():,}",
+            _whole(everyone_last),
+        ],
+    }
+
+
 def expected_from_data(core: pd.DataFrame) -> Expected:
     """Every number the notebook shows, recomputed from `survey_core` and formatted as shown."""
     expected: Expected = {}
     expected.update(_eda(core))
     expected.update(_eda_readings(core))
     expected.update(_q1(core))
+    expected.update(_q2(core))
     return expected
 
 
