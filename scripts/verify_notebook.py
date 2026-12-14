@@ -402,6 +402,41 @@ def _q2(core: pd.DataFrame) -> Expected:
     }
 
 
+def _q3(core: pd.DataFrame) -> Expected:
+    """Q3: distrust share among current AI users who answered the trust question."""
+    users = core[core["ai_user"].fillna(False).astype(bool)]
+    answered = users[users["distrust"].notna()]
+    groups = answered.groupby(["exp_band", "year"], observed=True)["distrust"]
+    distrust = groups.agg(n="count", share=lambda s: s.astype(bool).mean())
+    distrust = distrust[distrust["n"] >= MIN_N]
+    share = distrust["share"]
+    bands = core["exp_band"].cat.categories
+    novices, veterans = bands[0], bands[-1]
+    years = sorted(int(y) for y in distrust.index.get_level_values("year").unique())
+    first, middle, last = years[0], years[1], years[-1]
+    ends = distrust[distrust.index.get_level_values("year").isin([first, last])]
+
+    return {
+        "fig-q3": [
+            # title: veterans and novices at the last year
+            _whole(share[veterans, last]),
+            _whole(share[novices, last]),
+            # value labels on the dots: every band at the first and the last year
+            *(_whole(value) for value in ends["share"]),
+            # the smallest plotted group in the footnote
+            f"{ends['n'].min():,}",
+        ],
+        "text-q3": [
+            _whole(share[novices, first]),
+            _whole(share[veterans, first]),
+            _whole(share[novices, last]),
+            _whole(share[veterans, last]),
+            _whole(share[novices, middle]),
+            _whole(share[veterans, middle]),
+        ],
+    }
+
+
 def expected_from_data(core: pd.DataFrame) -> Expected:
     """Every number the notebook shows, recomputed from `survey_core` and formatted as shown."""
     expected: Expected = {}
@@ -409,6 +444,7 @@ def expected_from_data(core: pd.DataFrame) -> Expected:
     expected.update(_eda_readings(core))
     expected.update(_q1(core))
     expected.update(_q2(core))
+    expected.update(_q3(core))
     return expected
 
 

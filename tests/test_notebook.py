@@ -7,7 +7,7 @@ import nbformat
 import plotly.io as pio
 import pytest
 
-from notebook_io import NOTEBOOK, PLOTLY_MIME, plain, tagged
+from notebook_io import NOTEBOOK, PLOTLY_MIME, figure_texts, plain, tagged
 from trust_but_verify.metrics import MIN_GROUP, share, use_share, user_trend
 from trust_but_verify.palette import BLUE, GREY, GREY_TEXT, ORANGE
 from trust_but_verify.survey import AGE_BANDS, EXP_BANDS
@@ -132,6 +132,30 @@ def test_q2_uses_ai_users_only_and_every_band(figures, core):
     everyone = share(core, "favourable", ["year", "age_band"])
     everyone = everyone.set_index(["age_band", "year"])["share"]
     assert abs(everyone["18-24", 2025] - lines["18-24"].y[2]) > 0.02  # the wrong base would show
+
+
+def test_q3_title_states_the_computed_values(figures, core):
+    t = user_trend(core, "distrust", ["exp_band"]).set_index(["exp_band", "year"])["share"]
+    title = plain(figures["fig-q3"].layout.title.text)
+    assert title == (
+        f"Distrust of AI output rose at every experience level; veterans distrust most "
+        f"({t['20+', 2025]:.0%} vs {t['0-4', 2025]:.0%} of novices)"
+    )
+    assert numbers(title) == ["41%", "25%"]  # pinned: a data change must fail here
+    for band in EXP_BANDS:  # "rose at every experience level"
+        assert t[band, 2023] < t[band, 2024] < t[band, 2025]
+    assert t.xs(2025, level="year").is_monotonic_increasing  # "veterans distrust most"
+
+
+def test_q3_shows_2023_and_2025_for_ai_users_and_no_2026(figures, core):
+    expected = user_trend(core, "distrust", ["exp_band"])
+    assert set(expected["year"]) == {2023, 2024, 2025} and expected["n"].min() >= MIN_GROUP
+    want = expected[expected["year"].isin([2023, 2025])]["share"]
+    dots = [tr for tr in figures["fig-q3"].data if "markers" in tr.mode]
+    assert len(dots) == 8  # four bands × two years
+    assert sorted(x for tr in dots for x in tr.x) == pytest.approx(sorted(want))
+    assert {tr.marker.symbol for tr in dots} == {"circle-open", "circle"}
+    assert "2026" not in " ".join(figure_texts(figures["fig-q3"]))
 
 
 def test_every_figure_follows_the_house_style(figures):
