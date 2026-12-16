@@ -46,6 +46,7 @@ CONSTANTS = [
     r"ODbL 1\.0",
     r"CC0 1\.0",
     r"16:9",
+    r"100% stacked",  # a chart type
 ]
 _REMOVED_FIRST = [
     r"```.*?```",  # fenced code
@@ -510,6 +511,58 @@ def _q3(core: pd.DataFrame) -> Expected:
     }
 
 
+FEAR = "Concern over losing job skills or training an AI to replace you"
+ETHICS = "Moral or ethical concerns"
+NOT_AVOIDING = "I do not avoid using AI at work or school"
+
+
+def _q4_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
+    """Q4: the main reason for avoiding AI by age band, 2026, as row shares among everyone who
+    answered the question and gave an age."""
+    core, wide = data["survey_core"], data["survey_2026"]
+    ages = core.loc[core["year"] == core["year"].max(), ["response_id", "age_band"]]
+    d = wide[["response_id", "avoid"]].merge(ages, on="response_id", validate="one_to_one")
+    d = d.dropna().astype({"avoid": str, "age_band": str})
+    n = d["age_band"].value_counts()
+    bands = [band for band in core["age_band"].cat.categories if n.get(band, 0) >= MIN_N]
+    rows = pd.crosstab(d["age_band"], d["avoid"], normalize="index").loc[bands]
+    young, old = bands[0], bands[-1]
+    return {
+        **{f"fear in {band}": rows.loc[band, FEAR] for band in bands},
+        "fear young": rows.loc[young, FEAR],
+        "fear old": rows.loc[old, FEAR],
+        "ethics young": rows.loc[young, ETHICS],
+        "ethics old": rows.loc[old, ETHICS],
+        "not avoiding young": rows.loc[young, NOT_AVOIDING],
+        "not avoiding old": rows.loc[old, NOT_AVOIDING],
+        "smallest n": int(n[bands].min()),
+    }
+
+
+def _q4(data: dict[str, pd.DataFrame]) -> Expected:
+    v = _q4_values(data)
+    by_band = [value for key, value in v.items() if key.startswith("fear in ")]
+    return {
+        "fig-q4": [
+            # title: youngest and oldest band
+            _whole(v["fear young"]),
+            _whole(v["fear old"]),
+            # labels on the fear segment, one per band; the smallest group in the footnote
+            *(_whole(value) for value in by_band),
+            f"{v['smallest n']:,}",
+        ],
+        "text-q4": [
+            _whole(v["fear young"]),
+            _whole(v["fear old"]),
+            _whole(v["ethics young"]),
+            _whole(v["ethics old"]),
+            _whole(v["not avoiding young"]),
+            _whole(v["not avoiding old"]),
+            f"{v['smallest n']:,}",
+        ],
+    }
+
+
 def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     """Every number the notebook shows, recomputed from the processed tables (keyed by table
     name, e.g. `survey_core`) and formatted as shown."""
@@ -521,6 +574,7 @@ def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     expected.update(_q1(core))
     expected.update(_q2(core))
     expected.update(_q3(core))
+    expected.update(_q4(data))
     return expected
 
 

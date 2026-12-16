@@ -4,6 +4,7 @@ import ast
 import re
 
 import nbformat
+import pandas as pd
 import plotly.express as px
 import plotly.io as pio
 import pytest
@@ -218,6 +219,48 @@ def test_q3_shows_2023_and_2025_for_ai_users_and_no_2026(figures, core):
     assert sorted(x for tr in dots for x in tr.x) == pytest.approx(sorted(want))
     assert {tr.marker.symbol for tr in dots} == {"circle-open", "circle"}
     assert "2026" not in " ".join(figure_texts(figures["fig-q3"]))
+
+
+FEAR = "Concern over losing job skills or training an AI to replace you"
+NOT_AVOIDING = "I do not avoid using AI at work or school"
+
+
+def avoid_by_age(core, survey_2026):
+    ages = core.loc[core["year"] == 2026, ["response_id", "age_band"]]
+    d = survey_2026[["response_id", "avoid"]].merge(ages, on="response_id", validate="one_to_one")
+    d = d.dropna().astype({"avoid": str, "age_band": str})
+    return pd.crosstab(d["age_band"], d["avoid"], normalize="index"), d["age_band"].value_counts()
+
+
+def test_q4_title_states_the_computed_values(figures, core, survey_2026):
+    t, n = avoid_by_age(core, survey_2026)
+    title = plain(figures["fig-q4"].layout.title.text)
+    assert title == (
+        f"Fear for their skills holds the young back: {t.loc['18-24', FEAR]:.0%} of 18–24s "
+        f"avoid AI for it, against {t.loc['65+', FEAR]:.0%} of those 65+"
+    )
+    assert numbers(title) == ["29%", "4%"]  # pinned: a data change must fail here
+    assert t.loc[AGE_BANDS, FEAR].is_monotonic_decreasing  # "holds the young back"
+    assert t.loc[AGE_BANDS, NOT_AVOIDING].is_monotonic_increasing
+    assert n.min() >= MIN_GROUP
+
+
+def test_q4_stacks_four_segments_with_fear_on_the_baseline(figures, core, survey_2026):
+    t, _ = avoid_by_age(core, survey_2026)
+    bars = [tr for tr in figures["fig-q4"].data if tr.type == "bar"]
+    assert [tr.name for tr in bars] == [
+        "Fear of losing skills or being replaced",
+        "Ethical concerns",
+        "Other reasons",
+        "I do not avoid AI",
+    ]
+    assert [tr.marker.color for tr in bars] == [ORANGE, GREY, LIGHT_GREY, PALE_GREY]
+    assert dict(zip(bars[0].y, bars[0].x, strict=True)) == pytest.approx(
+        {band.replace("-", "–"): t.loc[band, FEAR] for band in AGE_BANDS}
+    )
+    totals = pd.concat([pd.Series(tr.x, index=tr.y) for tr in bars], axis=1).sum(axis=1)
+    assert totals.tolist() == pytest.approx([1.0] * len(AGE_BANDS))
+    assert not [s for tr in bars[1:] for s in (tr.text or []) if numbers(str(s))]  # accent only
 
 
 def test_every_figure_follows_the_house_style(figures):

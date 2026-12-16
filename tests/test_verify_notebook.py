@@ -63,6 +63,11 @@ def test_labels_code_and_links_are_not_data():
     assert numbers(text) == []
 
 
+def test_a_chart_type_name_is_not_data():
+    assert numbers("**Intended chart:** 100% stacked bar chart") == []
+    assert numbers("all bars reach 100% of respondents") == ["100%"]
+
+
 def test_a_band_label_in_the_plural_is_not_data():
     assert numbers("favourable among 18–24s and 0-4s") == []
     assert numbers("49% of 18–24s, against 75% of those 65+") == ["49%", "75%"]

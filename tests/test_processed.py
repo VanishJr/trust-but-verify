@@ -34,6 +34,13 @@ def test_2026_tables_cover_the_2026_respondents(core, survey_2026, survey_2026_m
     assert set(survey_2026_multi["response_id"]) <= ids_2026
 
 
+def test_2026_tables_join_one_to_one(core, survey_2026, survey_2026_multi):
+    ids = core.loc[core["year"] == 2026, "response_id"]
+    assert ids.is_unique and survey_2026["response_id"].is_unique
+    assert set(survey_2026["response_id"]) == set(ids)
+    assert set(survey_2026_multi["response_id"]) <= set(ids)
+
+
 def test_github_tables_exclude_eu(gh_economy_quarter):
     assert "EU" not in set(gh_economy_quarter["iso2"]) and "NA" in set(gh_economy_quarter["iso2"])
 
