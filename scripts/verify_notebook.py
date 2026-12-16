@@ -376,7 +376,11 @@ def _eda_readings(core: pd.DataFrame) -> Expected:
     }
 
 
-def _q1(core: pd.DataFrame) -> Expected:
+def _points(value: float) -> str:
+    return f"{value:.0f}"
+
+
+def _q1_values(core: pd.DataFrame) -> dict[str, float | int | str]:
     """Q1: share of current AI users among everyone who answered the AI-use question."""
     answered = core[core["ai_user"].notna()]
     groups = answered.groupby(["exp_band", "year"], observed=True)["ai_user"]
@@ -396,43 +400,66 @@ def _q1(core: pd.DataFrame) -> Expected:
         members = core[(core["year"] == y) & (core["exp_band"] == band)]
         return members["ai_user"].notna().mean()
 
-    def gap_points(y: int) -> str:
-        return f"{(share[novices, y] - share[veterans, y]) * 100:.0f}"
+    def gap(y: int) -> float:
+        """The gap between novices and veterans, in percentage points."""
+        return (share[novices, y] - share[veterans, y]) * 100
 
+    return {
+        "novices first": share[novices, first],
+        "novices before last": share[novices, before_last],
+        "novices last": share[novices, last],
+        "veterans first": share[veterans, first],
+        "veterans last": share[veterans, last],
+        **{f"first year, {band}": value for band, value in share.xs(first, level="year").items()},
+        "last year, lowest": final.min(),
+        "last year, highest": final.max(),
+        "smallest n": int(use["n"].min()),
+        "gap first": gap(first),
+        "gap before last": gap(before_last),
+        "answered first": answered_share(first),
+        "answered last": answered_share(last),
+        "novices answered last": answered_in_band(novices, last),
+        "veterans answered last": answered_in_band(veterans, last),
+    }
+
+
+def _q1(core: pd.DataFrame) -> Expected:
+    v = _q1_values(core)
+    first_year = [value for key, value in v.items() if key.startswith("first year, ")]
     return {
         "fig-q1": [
             # title: veterans first and last year, novices last year
-            _whole(share[veterans, first]),
-            _whole(share[veterans, last]),
-            _whole(share[novices, last]),
+            _whole(v["veterans first"]),
+            _whole(v["veterans last"]),
+            _whole(v["novices last"]),
             # labels at the first year, one per band
-            *(_whole(value) for value in share.xs(first, level="year")),
+            *(_whole(value) for value in first_year),
             # the range at the last year, then the smallest group in the footnote
-            _whole(final.min()),
-            _whole(final.max()),
-            f"{use['n'].min():,}",
+            _whole(v["last year, lowest"]),
+            _whole(v["last year, highest"]),
+            f"{v['smallest n']:,}",
         ],
         "text-q1": [
-            _whole(share[novices, first]),
-            _whole(share[veterans, first]),
+            _whole(v["novices first"]),
+            _whole(v["veterans first"]),
             # the gap in points while the question stayed the same
-            gap_points(first),
-            gap_points(before_last),
-            _whole(final.min()),
-            _whole(final.max()),
-            _pct(answered_share(last)),
-            _pct(answered_share(first)),
+            _points(v["gap first"]),
+            _points(v["gap before last"]),
+            _whole(v["last year, lowest"]),
+            _whole(v["last year, highest"]),
+            _pct(v["answered last"]),
+            _pct(v["answered first"]),
             # the last step came with the 2026 question, which fewer novices answered
-            gap_points(before_last),
-            _pct(answered_in_band(novices, last)),
-            _pct(answered_in_band(veterans, last)),
-            _whole(share[novices, before_last]),
-            _whole(share[novices, last]),
+            _points(v["gap before last"]),
+            _pct(v["novices answered last"]),
+            _pct(v["veterans answered last"]),
+            _whole(v["novices before last"]),
+            _whole(v["novices last"]),
         ],
     }
 
 
-def _q2(core: pd.DataFrame) -> Expected:
+def _q2_values(core: pd.DataFrame) -> dict[str, float | int | str]:
     """Q2: favourable share among current AI users who answered the attitude question."""
     users = core[core["ai_user"].fillna(False).astype(bool)]
     answered = users[users["favourable"].notna()]
@@ -445,41 +472,56 @@ def _q2(core: pd.DataFrame) -> Expected:
     years = sorted(int(y) for y in favourable.index.get_level_values("year").unique())
     first, before_last, last = years[0], years[-2], years[-1]
     start = share.xs(first, level="year")
-    everyone_last = answered.loc[answered["year"] == last, "favourable"].astype(bool).mean()
+    return {
+        "youngest first": share[youngest, first],
+        "youngest before last": share[youngest, before_last],
+        "youngest last": share[youngest, last],
+        "oldest first": share[oldest, first],
+        "oldest before last": share[oldest, before_last],
+        "oldest last": share[oldest, last],
+        "first year, lowest": start.min(),
+        "first year, highest": start.max(),
+        "smallest n": int(favourable["n"].min()),
+        "oldest smallest n": int(favourable["n"].xs(oldest, level="age_band").min()),
+        "all users last": answered.loc[answered["year"] == last, "favourable"].astype(bool).mean(),
+    }
 
+
+def _q2(core: pd.DataFrame) -> Expected:
+    v = _q2_values(core)
     return {
         "fig-q2": [
             # title: youngest and oldest at the last year
-            _whole(share[youngest, last]),
-            _whole(share[oldest, last]),
+            _whole(v["youngest last"]),
+            _whole(v["oldest last"]),
             # labels at the last year, youngest and oldest
-            _whole(share[youngest, last]),
-            _whole(share[oldest, last]),
+            _whole(v["youngest last"]),
+            _whole(v["oldest last"]),
             # the range at the first year, then the smallest group in the footnote
-            _whole(start.min()),
-            _whole(start.max()),
-            f"{favourable['n'].min():,}",
+            _whole(v["first year, lowest"]),
+            _whole(v["first year, highest"]),
+            f"{v['smallest n']:,}",
         ],
         "text-q2": [
-            _whole(start.min()),
-            _whole(start.max()),
-            _whole(share[youngest, first]),
-            _whole(share[youngest, last]),
-            _whole(share[oldest, first]),
-            _whole(share[oldest, last]),
-            f"{favourable['n'].xs(oldest, level='age_band').min():,}",
+            _whole(v["first year, lowest"]),
+            _whole(v["first year, highest"]),
+            _whole(v["youngest first"]),
+            _whole(v["youngest last"]),
+            _whole(v["oldest first"]),
+            _whole(v["oldest last"]),
+            f"{v['oldest smallest n']:,}",
             # the biggest drop of the youngest came with the 2026 question
-            _whole(share[youngest, before_last]),
-            _whole(share[youngest, last]),
+            _whole(v["youngest before last"]),
+            _whole(v["youngest last"]),
             # but they were already less favourable on the old question
-            _whole(share[youngest, before_last]),
-            _whole(share[oldest, before_last]),
-            _whole(everyone_last),
+            _whole(v["youngest before last"]),
+            _whole(v["oldest before last"]),
+            _whole(v["all users last"]),
         ],
     }
 
 
-def _q3(core: pd.DataFrame) -> Expected:
+def _q3_values(core: pd.DataFrame) -> dict[str, float | int | str]:
     """Q3: distrust share among current AI users who answered the trust question."""
     users = core[core["ai_user"].fillna(False).astype(bool)]
     answered = users[users["distrust"].notna()]
@@ -492,24 +534,38 @@ def _q3(core: pd.DataFrame) -> Expected:
     years = sorted(int(y) for y in distrust.index.get_level_values("year").unique())
     first, middle, last = years[0], years[1], years[-1]
     ends = distrust[distrust.index.get_level_values("year").isin([first, last])]
+    return {
+        "novices first": share[novices, first],
+        "novices middle": share[novices, middle],
+        "novices last": share[novices, last],
+        "veterans first": share[veterans, first],
+        "veterans middle": share[veterans, middle],
+        "veterans last": share[veterans, last],
+        **{f"dot {band} {year}": value for (band, year), value in ends["share"].items()},
+        "smallest n": int(ends["n"].min()),
+    }
 
+
+def _q3(core: pd.DataFrame) -> Expected:
+    v = _q3_values(core)
+    dots = [value for key, value in v.items() if key.startswith("dot ")]
     return {
         "fig-q3": [
             # title: veterans and novices at the last year
-            _whole(share[veterans, last]),
-            _whole(share[novices, last]),
+            _whole(v["veterans last"]),
+            _whole(v["novices last"]),
             # value labels on the dots: every band at the first and the last year
-            *(_whole(value) for value in ends["share"]),
+            *(_whole(value) for value in dots),
             # the smallest plotted group in the footnote
-            f"{ends['n'].min():,}",
+            f"{v['smallest n']:,}",
         ],
         "text-q3": [
-            _whole(share[novices, first]),
-            _whole(share[veterans, first]),
-            _whole(share[novices, last]),
-            _whole(share[veterans, last]),
-            _whole(share[novices, middle]),
-            _whole(share[veterans, middle]),
+            _whole(v["novices first"]),
+            _whole(v["veterans first"]),
+            _whole(v["novices last"]),
+            _whole(v["veterans last"]),
+            _whole(v["novices middle"]),
+            _whole(v["veterans middle"]),
         ],
     }
 
@@ -960,6 +1016,29 @@ def _q10(data: dict[str, pd.DataFrame]) -> Expected:
     }
 
 
+def _conclusion(data: dict[str, pd.DataFrame]) -> Expected:
+    """The conclusion quotes at most two numbers per part, each from the question it sums up."""
+    core = data["survey_core"]
+    q1, q2 = _q1_values(core), _q2_values(core)
+    q5, q10 = _q5_values(data), _q10_values(data)
+    return {
+        "text-conclusion": [
+            # use (Q1): the gap while the question stayed the same
+            _points(q1["gap first"]),
+            _points(q1["gap before last"]),
+            # cooling (Q2): youngest and oldest at the last year
+            _whole(q2["youngest last"]),
+            _whole(q2["oldest last"]),
+            # trust that depends on checking (Q5): use as-is, most and least trusting
+            _whole(q5["as-is most"]),
+            _whole(q5["as-is least"]),
+            # what developers build (Q10)
+            f"{q10['claude-code last']:,.0f}",
+            f"{q10['chatgpt peak']:,.0f}",
+        ]
+    }
+
+
 def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     """Every number the notebook shows, recomputed from the processed tables (keyed by table
     name, e.g. `survey_core`) and formatted as shown."""
@@ -978,6 +1057,7 @@ def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     expected.update(_q8(data))
     expected.update(_q9(data))
     expected.update(_q10(data))
+    expected.update(_conclusion(data))
     return expected
 
 

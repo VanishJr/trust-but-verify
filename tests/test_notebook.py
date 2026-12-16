@@ -245,6 +245,8 @@ def test_q4_title_states_the_computed_values(figures, core, survey_2026):
     assert t.loc[AGE_BANDS, FEAR].is_monotonic_decreasing  # "holds the young back"
     assert t.loc[AGE_BANDS, NOT_AVOIDING].is_monotonic_increasing
     assert n.min() >= MIN_GROUP
+    # the conclusion: the young who avoid AI most often name the fear for their skills
+    assert t.loc["18-24"].drop(NOT_AVOIDING).idxmax() == FEAR
 
 
 def test_q4_stacks_four_segments_with_fear_on_the_baseline(figures, core, survey_2026):
@@ -297,6 +299,8 @@ def test_q5_title_states_the_computed_values(figures, survey_2026, survey_2026_m
     assert asis.idxmax() == LEVELS[-1] and asis.idxmin() == LEVELS[0]
     assert asis.iloc[-1] - asis.iloc[:-1].max() > 0.10  # "far more often"
     assert t.loc[LEVELS, "Read official docs"].is_monotonic_decreasing
+    # the reading and the conclusion: running it locally is the most common step at every level
+    assert set(t.loc[LEVELS].idxmax(axis=1)) == {"Run it locally"}
 
 
 def test_q5_heatmap_shows_five_levels_by_seven_steps(figures, survey_2026, survey_2026_multi):
@@ -520,6 +524,22 @@ def test_q10_plots_every_topic_in_every_quarter(figures, gh_topic_world):
     assert set(lines) == set(TOPICS) and len(t) == 18
     for topic, tr in lines.items():
         assert list(tr.y) == pytest.approx(t[topic].tolist()), topic
+
+
+def test_every_question_has_its_parts(notebook):
+    cells = {c.get("id"): c for c in notebook.cells}
+    for q in ["q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "q10"]:
+        text = cells[q].source
+        assert text.startswith(f"## {q.upper()} — ") and "**Intended chart:**" in text, q
+        assert "**Why:**" in text, q
+    tags = tagged(notebook)
+    figures_and_readings = [t for t in tags if t.startswith(("fig-q", "text-q"))]
+    assert len([t for t in figures_and_readings if t.startswith("fig-")]) == 11
+
+
+def test_notebook_ends_with_conclusion_and_limitations(notebook):
+    headings = [c.source.splitlines()[0] for c in notebook.cells if c.cell_type == "markdown"]
+    assert headings[-2:] == ["## What the data shows", "## Limitations"]
 
 
 def test_every_figure_follows_the_house_style(figures):
