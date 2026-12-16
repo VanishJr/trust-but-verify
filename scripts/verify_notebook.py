@@ -635,6 +635,77 @@ def _q5(data: dict[str, pd.DataFrame]) -> Expected:
     }
 
 
+# The horizon of the "want to use" column, quoted from the 2026 question wording (AICodeAgent:
+# "Do you want to use any of the following in the next 6 months?").
+AGENT_HORIZON_MONTHS = 6
+
+
+def _q6_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
+    """Q6: per coding agent, users / everyone who answered the used column, and admired
+    mentions / user mentions; agents with at least MIN_N users."""
+    core, multi = data["survey_core"], data["survey_2026_multi"]
+    used = multi[multi["question"] == "agents_used"]
+    admired = multi[multi["question"] == "agents_admired"]
+    n = used["option"].astype(str).value_counts()
+    kept = admired["option"].astype(str).value_counts().reindex(n.index, fill_value=0) / n
+    share = n / used["response_id"].nunique()
+    shown = n[n >= MIN_N].index
+    by_use = share[shown].sort_values(ascending=False).index
+    others = kept[shown].drop(by_use[:4]).sort_values(ascending=False).index
+
+    last = core[core["year"] == core["year"].max()]
+    non_users = last[last["response_id"].isin(used["response_id"]) & last["ai_user"].eq(False)]
+
+    values: dict[str, float | int | str] = {}
+    for rank, agent in enumerate(by_use[:4], start=1):
+        values[f"used {rank}"], values[f"kept {rank}"] = share[agent], kept[agent]
+    for rank, agent in enumerate(others[:2], start=1):
+        values[f"other kept {rank}"], values[f"other used {rank}"] = kept[agent], share[agent]
+    return values | {
+        "shown": len(shown),
+        "total": len(n),
+        "hidden": len(n) - len(shown),
+        "smallest n": int(n[shown].min()),
+        "non-users": len(non_users),
+    }
+
+
+def _q6(data: dict[str, pd.DataFrame]) -> Expected:
+    v = _q6_values(data)
+    return {
+        "fig-q6": [
+            # title: the two most used agents' keep shares
+            _whole(v["kept 1"]),
+            _whole(v["kept 2"]),
+            # footnote: agents shown of all, the small-group rule, the smallest group
+            str(v["shown"]),
+            str(v["total"]),
+            str(MIN_N),
+            f"{v['smallest n']:,}",
+        ],
+        "text-q6": [
+            _whole(v["used 1"]),
+            _whole(v["kept 1"]),
+            _whole(v["used 2"]),
+            _whole(v["kept 2"]),
+            _whole(v["used 3"]),
+            _whole(v["used 4"]),
+            _whole(v["kept 3"]),
+            _whole(v["kept 4"]),
+            _whole(v["other kept 1"]),
+            _whole(v["other kept 2"]),
+            _whole(v["other used 1"]),
+            _whole(v["other used 2"]),
+            # caveats: the question's horizon, non-users in the base, agents left out
+            str(AGENT_HORIZON_MONTHS),
+            f"{v['non-users']:,}",
+            str(MIN_N),
+            str(v["hidden"]),
+            str(v["total"]),
+        ],
+    }
+
+
 def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     """Every number the notebook shows, recomputed from the processed tables (keyed by table
     name, e.g. `survey_core`) and formatted as shown."""
@@ -648,6 +719,7 @@ def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     expected.update(_q3(core))
     expected.update(_q4(data))
     expected.update(_q5(data))
+    expected.update(_q6(data))
     return expected
 
 

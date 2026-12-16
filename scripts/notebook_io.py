@@ -76,8 +76,9 @@ def table_html(cell: nbformat.NotebookNode) -> str:
 
 
 def plain(text: str) -> str:
-    """Text with HTML tags removed."""
-    return re.sub(r"<[^>]*>", "", text)
+    """Text with HTML tags removed; a line break becomes a space, so the words on either side
+    of it stay apart ("months.<br>27" reads "months. 27")."""
+    return re.sub(r"<[^>]*>", "", re.sub(r"<br\s*/?>", " ", text, flags=re.IGNORECASE))
 
 
 def _items(value) -> list[str]:

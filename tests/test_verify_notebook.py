@@ -101,6 +101,14 @@ def test_figure_title_annotations_and_labels_are_checked():
     assert check(nb(cell), {"fig-x": ["41%", "2,472"]}) != []
 
 
+def test_a_number_after_a_line_break_is_checked():
+    fig = px.scatter(x=[1], y=[2])
+    fig.add_annotation(text="Source: survey.<br>27 of 33 agents shown<br>51%")
+    assert check(nb(fig_cell(fig, "fig-x")), {"fig-x": ["27", "33"]}) == [
+        "fig-x: unverified numbers ['51%']"
+    ]
+
+
 def test_axis_titles_and_hover_text_are_checked():
     fig = px.line(x=[1, 2], y=[1, 2], labels={"y": "Share using AI tools (mean 78%)"})
     fig.update_traces(hovertemplate="%{x}: 51%")

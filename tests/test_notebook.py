@@ -308,6 +308,46 @@ def test_q5_heatmap_shows_five_levels_by_seven_steps(figures, survey_2026, surve
     assert n[LEVELS].min() >= MIN_GROUP > n.drop(LEVELS).max()  # "Not sure" (63) left out
 
 
+def agents(survey_2026_multi):
+    used = survey_2026_multi[survey_2026_multi["question"] == "agents_used"]
+    admired = survey_2026_multi[survey_2026_multi["question"] == "agents_admired"]
+    n = used["option"].astype(str).value_counts()
+    kept = admired["option"].astype(str).value_counts().reindex(n.index, fill_value=0)
+    return pd.DataFrame({"n": n, "used": n / used["response_id"].nunique(), "kept": kept / n})
+
+
+def test_q6_title_states_the_computed_values(figures, survey_2026_multi):
+    t = agents(survey_2026_multi)
+    shown = t[t["n"] >= MIN_GROUP]
+    title = plain(figures["fig-q6"].layout.title.text)
+    assert title == (
+        f"Claude Code keeps its users best: {t.loc['Claude Code', 'kept']:.0%} want to keep "
+        f"using it, against {t.loc['GitHub Copilot', 'kept']:.0%} for GitHub Copilot"
+    )
+    assert numbers(title) == ["46%", "28%"]  # pinned: a data change must fail here
+    assert shown["used"].nlargest(2).index.tolist() == ["Claude Code", "GitHub Copilot"]
+    assert shown["kept"].idxmax() == "Claude Code"  # "keeps its users best"
+
+
+def test_q6_plots_every_agent_with_100_users(figures, survey_2026_multi):
+    t = agents(survey_2026_multi)
+    shown = t[t["n"] >= MIN_GROUP]
+    points = [
+        (x, y)
+        for tr in figures["fig-q6"].data
+        if tr.type == "scatter"
+        for x, y in zip(tr.x, tr.y, strict=True)
+    ]
+    assert len(points) == len(shown) == 27
+    want = sorted(zip(shown["used"], shown["kept"], strict=True))
+    assert np.array(sorted(points)) == pytest.approx(np.array(want))  # approx: no nesting
+    pairs = survey_2026_multi.astype({"question": str, "option": str})
+    columns = ["response_id", "option"]
+    used = set(map(tuple, pairs.loc[pairs["question"] == "agents_used", columns].to_numpy()))
+    admired = set(map(tuple, pairs.loc[pairs["question"] == "agents_admired", columns].to_numpy()))
+    assert admired <= used  # "keep" is a share of the agent's own users
+
+
 def test_every_figure_follows_the_house_style(figures):
     assert figures
     for tag, fig in figures.items():
