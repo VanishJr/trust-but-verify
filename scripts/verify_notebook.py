@@ -706,6 +706,73 @@ def _q6(data: dict[str, pd.DataFrame]) -> Expected:
     }
 
 
+# AIImpact_1..7 and AISat_1..7 in the order of the 2026 schema.
+TASKS = [
+    "design",
+    "implementation",
+    "review",
+    "debugging_refactoring",
+    "documentation",
+    "architecture_exploration",
+    "communication",
+]
+
+
+def _q7_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
+    """Q7: per task, "Useful" or "Very useful" among everyone who answered the usefulness item
+    ("Not applicable" kept), and "Somewhat" or "Greatly decreased" among everyone who answered
+    the satisfaction item."""
+    wide = data["survey_2026"]
+    useful, less, n = {}, {}, {}
+    for task in TASKS:
+        impact = wide[f"impact_{task}"].dropna().astype(str)
+        satisfaction = wide[f"sat_{task}"].dropna().astype(str)
+        useful[task] = impact.isin(["Useful", "Very useful"]).mean()
+        less[task] = satisfaction.isin(["Somewhat decreased", "Greatly decreased"]).mean()
+        n[task] = min(len(impact), len(satisfaction))
+    shown = [task for task in TASKS if n[task] >= MIN_N]
+    by_use = sorted(shown, key=useful.get, reverse=True)
+    top, second, third, last = by_use[0], by_use[1], by_use[2], by_use[-1]
+    return {
+        **{f"useful {task}": useful[task] for task in shown},
+        **{f"less {task}": less[task] for task in shown},
+        "top useful": useful[top],
+        "top less": less[top],
+        "second useful": useful[second],
+        "third useful": useful[third],
+        "second less": less[second],
+        "third less": less[third],
+        "last useful": useful[last],
+        "last less": less[last],
+        "smallest n": min(n[task] for task in shown),
+    }
+
+
+def _q7(data: dict[str, pd.DataFrame]) -> Expected:
+    v = _q7_values(data)
+    bars = [value for key, value in v.items() if key.startswith(("useful ", "less "))]
+    return {
+        "fig-q7": [
+            # title: the most useful task
+            _whole(v["top useful"]),
+            _whole(v["top less"]),
+            # one label per bar, then the smallest group in the footnote
+            *(_whole(value) for value in bars),
+            f"{v['smallest n']:,}",
+        ],
+        "text-q7": [
+            _whole(v["top useful"]),
+            _whole(v["top less"]),
+            _whole(v["second useful"]),
+            _whole(v["third useful"]),
+            _whole(v["second less"]),
+            _whole(v["third less"]),
+            _whole(v["last useful"]),
+            _whole(v["last less"]),
+        ],
+    }
+
+
 def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     """Every number the notebook shows, recomputed from the processed tables (keyed by table
     name, e.g. `survey_core`) and formatted as shown."""
@@ -720,6 +787,7 @@ def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     expected.update(_q4(data))
     expected.update(_q5(data))
     expected.update(_q6(data))
+    expected.update(_q7(data))
     return expected
 
 

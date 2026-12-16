@@ -21,7 +21,7 @@ from trust_but_verify.palette import (
     ORANGE,
     PALE_GREY,
 )
-from trust_but_verify.survey import AGE_BANDS, EXP_BANDS
+from trust_but_verify.survey import AGE_BANDS, EXP_BANDS, TASKS
 from verify_notebook import numbers
 
 ALLOWED_COLOURS = {BLUE, ORANGE, GREY, LIGHT_GREY, PALE_GREY, LIGHT_BLUE, GREY_TEXT}
@@ -346,6 +346,42 @@ def test_q6_plots_every_agent_with_100_users(figures, survey_2026_multi):
     used = set(map(tuple, pairs.loc[pairs["question"] == "agents_used", columns].to_numpy()))
     admired = set(map(tuple, pairs.loc[pairs["question"] == "agents_admired", columns].to_numpy()))
     assert admired <= used  # "keep" is a share of the agent's own users
+
+
+def task_shares(survey_2026):
+    rows = {}
+    for task in TASKS:
+        useful = survey_2026[f"impact_{task}"].dropna().astype(str)
+        sat = survey_2026[f"sat_{task}"].dropna().astype(str)
+        rows[task] = {
+            "useful": useful.isin(["Useful", "Very useful"]).mean(),
+            "less": sat.isin(["Somewhat decreased", "Greatly decreased"]).mean(),
+        }
+    return pd.DataFrame(rows).T
+
+
+def test_q7_title_states_the_computed_values(figures, survey_2026):
+    t = task_shares(survey_2026)
+    title = plain(figures["fig-q7"].layout.title.text)
+    assert title == (
+        f"Implementation gains most from AI and loses most satisfaction: "
+        f"{t.loc['implementation', 'useful']:.0%} useful, "
+        f"{t.loc['implementation', 'less']:.0%} less satisfying"
+    )
+    assert numbers(title) == ["75%", "20%"]  # pinned: a data change must fail here
+    assert t["useful"].idxmax() == t["less"].idxmax() == "implementation"
+    # the reading: communication is the least useful, and second in lost satisfaction
+    assert t["useful"].idxmin() == "communication"
+    assert t["less"].nlargest(2).index.tolist() == ["implementation", "communication"]
+
+
+def test_q7_shows_two_bars_for_each_of_seven_tasks(figures, survey_2026):
+    t = task_shares(survey_2026)
+    bars = {tr.name: tr for tr in figures["fig-q7"].data if tr.type == "bar"}
+    assert list(bars) == ["useful", "less satisfying"]
+    assert (bars["useful"].marker.color, bars["less satisfying"].marker.color) == (BLUE, ORANGE)
+    assert sorted(bars["useful"].x) == pytest.approx(sorted(t["useful"]))
+    assert sorted(bars["less satisfying"].x) == pytest.approx(sorted(t["less"]))
 
 
 def test_every_figure_follows_the_house_style(figures):
