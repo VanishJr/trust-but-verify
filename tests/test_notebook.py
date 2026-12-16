@@ -10,9 +10,21 @@ import pytest
 
 from notebook_io import NOTEBOOK, PLOTLY_MIME, figure_texts, plain, tagged
 from trust_but_verify.metrics import MIN_GROUP, share, use_share, user_trend
-from trust_but_verify.palette import BLUE, GREY, GREY_TEXT, ORANGE
+from trust_but_verify.palette import (
+    BLUE,
+    GREY,
+    GREY_TEXT,
+    LIGHT_BLUE,
+    LIGHT_GREY,
+    ORANGE,
+    PALE_GREY,
+)
 from trust_but_verify.survey import AGE_BANDS, EXP_BANDS
 from verify_notebook import numbers
+
+ALLOWED_COLOURS = {BLUE, ORANGE, GREY, LIGHT_GREY, PALE_GREY, LIGHT_BLUE, GREY_TEXT}
+# Figures that must carry a percentage label at their data points.
+PERCENT_LABELLED = {"fig-q1", "fig-q2", "fig-q3", "fig-q4", "fig-q5", "fig-q7"}
 
 
 def comparable(cell) -> list:
@@ -33,7 +45,8 @@ def comparable(cell) -> list:
 
 
 def colours_used(fig) -> set[str]:
-    """Every colour on a figure: trace lines and markers, annotation text, coloured words."""
+    """Every colour on a figure: trace lines and markers, annotation text, coloured words,
+    the continuous colour scale."""
     colours = set()
     for trace in fig.data:
         for part in ("line", "marker"):
@@ -44,19 +57,27 @@ def colours_used(fig) -> set[str]:
     texts = [fig.layout.title.text or "", *(a.text or "" for a in fig.layout.annotations)]
     for text in texts:
         colours |= {c.strip() for c in re.findall(r"color:\s*([^;\"'>]+)", text)}
+    colours |= {colour for _, colour in fig.layout.coloraxis.colorscale or []}
     return colours
 
 
 def value_labels(fig) -> list[tuple[str, bool]]:
     """Every label on a figure that shows one percentage at a data point, and whether the
-    share at that point, rounded the same way, is that percentage."""
+    share at that point, rounded the same way, is that percentage. A heatmap cell's point is
+    its value z."""
     placed = [
         (plain(a.text or ""), [a.x, a.y])
         for a in fig.layout.annotations
         if a.xref in (None, "x") and a.yref in (None, "y")
     ]
     for trace in fig.data:
-        if trace.text is not None and not isinstance(trace.text, str):
+        if trace.type == "heatmap" and trace.text is not None:
+            placed += [
+                (plain(str(t)), [z])
+                for texts, values in zip(trace.text, trace.z, strict=True)
+                for t, z in zip(texts, values, strict=True)
+            ]
+        elif trace.text is not None and not isinstance(trace.text, str):
             placed += [
                 (plain(str(t)), [x, y])
                 for t, x, y in zip(trace.text, trace.x, trace.y, strict=True)
@@ -209,8 +230,11 @@ def test_every_figure_follows_the_house_style(figures):
         assert (lay.font.family, lay.font.size) == ("Arial", 13), tag
         assert lay.showlegend is False and lay.title.x == 0.01, tag
         assert len(plain(lay.title.text)) <= 100, tag
-        assert lay.xaxis.showgrid is False and lay.yaxis.showgrid is False, tag
-        assert colours_used(fig) <= {BLUE, ORANGE, GREY, GREY_TEXT}, tag
+        if any(trace.type == "choropleth" for trace in fig.data):
+            assert lay.geo.showframe is False, tag
+        else:
+            assert lay.xaxis.showgrid is False and lay.yaxis.showgrid is False, tag
+        assert colours_used(fig) <= ALLOWED_COLOURS, tag
 
 
 def test_a_label_away_from_its_value_is_found():
@@ -224,10 +248,22 @@ def test_a_label_away_from_its_value_is_found():
     assert value_labels(dots) == [("17%", True), ("17%", False)]
 
 
+def test_a_heatmap_label_away_from_its_value_is_found():
+    fig = px.imshow([[0.034, 0.336]], x=["a", "b"], y=["c"])
+    fig.update_traces(text=[["3%", "3%"]], texttemplate="%{text}")
+    assert value_labels(fig) == [("3%", True), ("3%", False)]
+
+
 def test_value_labels_sit_at_their_values(figures):
     for tag, fig in figures.items():
-        labels = value_labels(fig)
-        assert labels and [text for text, right in labels if not right] == [], tag
+        assert [text for text, right in value_labels(fig) if not right] == [], tag
+    for tag in PERCENT_LABELLED & figures.keys():
+        assert value_labels(figures[tag]), tag  # these figures must carry their values
+
+
+def test_figures_show_values_only_through_text(figures):
+    for tag, fig in figures.items():
+        assert all(getattr(t, "texttemplate", None) in (None, "%{text}") for t in fig.data), tag
 
 
 def test_attitude_and_trust_charts_use_user_trend(notebook):

@@ -69,6 +69,16 @@ def test_a_band_label_in_the_plural_is_not_data():
     assert numbers("18–245 and 18–24s1") != []
 
 
+def test_years_back_to_2020_and_quarters_are_labels():
+    assert numbers("From 2020 Q1 to 2026Q2, and 2022–2025") == []
+
+
+def test_a_negative_number_keeps_its_sign():
+    assert numbers("rank correlation −0.51 across 49 countries") == ["-0.51", "49"]
+    assert numbers("ρ = -0.51 (n = 49)") == ["-0.51", "49"]
+    assert numbers("82%-85%, - 29% of 18–24s, 2023-2025") == ["82%", "85%", "29%"]
+
+
 def test_an_html_entity_is_read_as_the_character_it_shows():
     assert numbers("&#53;&#48;% of veterans, 18&ndash;24s") == ["50%"]
 
@@ -91,6 +101,16 @@ def test_axis_titles_and_hover_text_are_checked():
     fig.update_traces(hovertemplate="%{x}: 51%")
     assert check(nb(fig_cell(fig, "fig-x")), {"fig-x": []}) == [
         "fig-x: unverified numbers ['78%', '51%']"
+    ]
+
+
+def test_heatmap_cells_and_colour_bar_title_are_checked():
+    fig = px.imshow([[0.034, 0.336]], x=["a", "b"], y=["c"])
+    fig.update_traces(text=[["3%", "34%"]], texttemplate="%{text}")
+    # not via labels: px copies those into the hover
+    fig.update_layout(coloraxis_colorbar_title_text="Share (max 34%)")
+    assert check(nb(fig_cell(fig, "fig-x")), {"fig-x": ["3%", "34%"]}) == [
+        "fig-x: unverified numbers ['34%']"
     ]
 
 

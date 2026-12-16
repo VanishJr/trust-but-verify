@@ -1,15 +1,17 @@
 """Recompute every number a reader sees in the notebook and compare it with what is shown.
 
 Works on the stored outputs of the executed notebook. The expected numbers are recomputed
-here from the processed survey table with plain pandas; this script does not import the
-project package, so a bug there cannot hide itself.
+here from the processed tables with plain pandas; this script does not import the project
+package, so a bug there cannot hide itself.
 
 Rules:
 - A markdown cell's numbers must equal the numbers registered under its tag, in the same
   order (no tag, or no entry: it must contain none).
 - The `setup` cell's printed numbers must equal its entry, in the same order.
-- A `fig-*` cell's numbers (title, annotations, trace labels, axis titles, hover text) must
-  equal its entry, in any order.
+- A `fig-*` cell's numbers (title, annotations, trace labels, heatmap cells, axis titles,
+  colour bar title, hover text) must equal its entry, in any order.
+- A number keeps its sign: a `-` or `−` directly before it, at the start or after a space,
+  `(`, `[` or `=`, is part of it and shown as `-`.
 - An `eda-*` cell's displayed table must equal its entry, cell by cell, as text.
 - A code cell shows only what a rule above reads: `setup` one printed line, `eda-*` one table,
   `fig-*` one figure, any other code cell nothing.
@@ -36,7 +38,7 @@ _OPEN_ENDED = ["65+", "20+"]
 
 # Things that look like numbers but are labels, not data.
 CONSTANTS = [
-    r"(?<![\w.,#])202[3-6](?![\d%])",  # survey years
+    r"(?<![\w.,#])202[0-6](?![\d%])",  # years, also in quarter labels ("2022Q4")
     r"\bQ(?:10|[1-9])\b",  # question numbers
     # a range label, also in the plural ("18–24s")
     *[rf"(?<![\w.,]){a}[-–]{b}s?(?![\w%])" for a, b in (r.split("-") for r in _RANGES)],
@@ -52,15 +54,17 @@ _REMOVED_FIRST = [
     r"https?://\S+",  # bare URLs
     r"<[^>]*>",  # HTML tags
 ]
-_NUMBER = re.compile(r"(?<![\w.#])\d+(?:,\d{3})*(?:\.\d+)?%?")
+# A sign belongs to the number when nothing but the start, a space, "(", "[" or "=" is
+# before it: "−0.51" and "= -0.51" are negative, "82%-85%" and "- 29%" are not.
+_NUMBER = re.compile(r"(?:(?<![^\s(\[=])[-−])?(?<![\w.#])\d+(?:,\d{3})*(?:\.\d+)?%?")
 
 
 def numbers(text: str) -> list[str]:
-    """The data numbers in a text, in order."""
+    """The data numbers in a text, in order; a minus sign is written `-`."""
     text = html.unescape(text)  # "&#53;&#48;%" shows as "50%"
     for pattern in [*_REMOVED_FIRST, *CONSTANTS]:
         text = re.sub(pattern, " ", text, flags=re.DOTALL)
-    return _NUMBER.findall(text)
+    return [number.replace("−", "-") for number in _NUMBER.findall(text)]
 
 
 def _compare(name: str, found: list[str], want: list[str], ordered: bool = False) -> list[str]:
@@ -506,8 +510,10 @@ def _q3(core: pd.DataFrame) -> Expected:
     }
 
 
-def expected_from_data(core: pd.DataFrame) -> Expected:
-    """Every number the notebook shows, recomputed from `survey_core` and formatted as shown."""
+def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
+    """Every number the notebook shows, recomputed from the processed tables (keyed by table
+    name, e.g. `survey_core`) and formatted as shown."""
+    core = data["survey_core"]
     expected: Expected = {}
     expected.update(_setup(core))
     expected.update(_eda(core))
@@ -519,8 +525,9 @@ def expected_from_data(core: pd.DataFrame) -> Expected:
 
 
 def main() -> int:
-    core = pd.read_parquet(ROOT / "data/processed/survey_core.parquet")
-    problems, verified = _review(load(), expected_from_data(core))
+    tables = sorted((ROOT / "data/processed").glob("*.parquet"))
+    data = {path.stem: pd.read_parquet(path) for path in tables}
+    problems, verified = _review(load(), expected_from_data(data))
     if problems:
         print("\n".join(problems))
         return 1
