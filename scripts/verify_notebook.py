@@ -563,6 +563,78 @@ def _q4(data: dict[str, pd.DataFrame]) -> Expected:
     }
 
 
+# Trust levels of the 2026 trust question, from least to most trust.
+TRUST_LEVELS = [
+    "I do not trust it for most work tasks",
+    "I trust it for low-risk work tasks only",
+    "I trust it when I can easily verify the output",
+    "I trust it for many tasks, but not important work decisions",
+    "I trust it for many tasks, including important work decisions",
+]
+NOT_A_STEP = "I do not use AI tools."
+
+
+def _q5_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
+    """Q5: share of each 2026 trust level that took each step before using an AI answer, among
+    those who answered both questions; levels under MIN_N answers left out."""
+    core, wide, multi = data["survey_core"], data["survey_2026"], data["survey_2026_multi"]
+    steps = multi[multi["question"] == "verify_steps"].astype({"option": str})
+    picked = pd.crosstab(steps["response_id"], steps["option"]).clip(upper=1)
+    trust = wide[["response_id", "trust_2026"]].dropna().astype({"trust_2026": str})
+    d = trust.merge(picked, left_on="response_id", right_index=True)
+    n = d["trust_2026"].value_counts()
+    shown = [level for level in TRUST_LEVELS if n.get(level, 0) >= MIN_N]
+    rows = d.drop(columns="response_id").groupby("trust_2026").mean().loc[shown]
+    cells = rows.drop(columns=NOT_A_STEP)
+    least, most = shown[0], shown[-1]
+
+    # the same respondents by experience band
+    bands = core["exp_band"].cat.categories
+    experience = core.loc[core["year"] == core["year"].max(), ["response_id", "exp_band"]]
+    same = d[d["trust_2026"].isin(shown)].merge(experience, on="response_id").dropna()
+    compare = same.groupby("exp_band", observed=True)["Compare against codebase context"].mean()
+
+    return {
+        **{f"cell {level} / {step}": cells.loc[level, step] for level in shown for step in cells},
+        "as-is least": rows.loc[least, "Use as-is"],
+        "as-is most": rows.loc[most, "Use as-is"],
+        "docs least": rows.loc[least, "Read official docs"],
+        "docs most": rows.loc[most, "Read official docs"],
+        "largest level": n[shown].max() / n[shown].sum(),
+        "novices compare": compare[bands[0]],
+        "veterans compare": compare[bands[-1]],
+        "smallest n": int(n[shown].min()),
+        "left out n": int(n.drop(shown).max()),
+    }
+
+
+def _q5(data: dict[str, pd.DataFrame]) -> Expected:
+    v = _q5_values(data)
+    cells = [value for key, value in v.items() if key.startswith("cell ")]
+    return {
+        "fig-q5": [
+            # title: most trusting, then least trusting
+            _whole(v["as-is most"]),
+            _whole(v["as-is least"]),
+            # one value per cell, then the footnote: smallest group, the small-group rule
+            *(_whole(value) for value in cells),
+            f"{v['smallest n']:,}",
+            str(MIN_N),
+        ],
+        "text-q5": [
+            _whole(v["as-is least"]),
+            _whole(v["as-is most"]),
+            _whole(v["docs least"]),
+            _whole(v["docs most"]),
+            _whole(v["largest level"]),
+            _whole(v["novices compare"]),
+            _whole(v["veterans compare"]),
+            f"{v['left out n']:,}",
+            str(MIN_N),
+        ],
+    }
+
+
 def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     """Every number the notebook shows, recomputed from the processed tables (keyed by table
     name, e.g. `survey_core`) and formatted as shown."""
@@ -575,6 +647,7 @@ def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     expected.update(_q2(core))
     expected.update(_q3(core))
     expected.update(_q4(data))
+    expected.update(_q5(data))
     return expected
 
 

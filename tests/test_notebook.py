@@ -4,6 +4,7 @@ import ast
 import re
 
 import nbformat
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.io as pio
@@ -261,6 +262,50 @@ def test_q4_stacks_four_segments_with_fear_on_the_baseline(figures, core, survey
     totals = pd.concat([pd.Series(tr.x, index=tr.y) for tr in bars], axis=1).sum(axis=1)
     assert totals.tolist() == pytest.approx([1.0] * len(AGE_BANDS))
     assert not [s for tr in bars[1:] for s in (tr.text or []) if numbers(str(s))]  # accent only
+
+
+LEVELS = [
+    "I do not trust it for most work tasks",
+    "I trust it for low-risk work tasks only",
+    "I trust it when I can easily verify the output",
+    "I trust it for many tasks, but not important work decisions",
+    "I trust it for many tasks, including important work decisions",
+]
+
+
+def steps_by_trust(survey_2026, survey_2026_multi):
+    steps = survey_2026_multi[survey_2026_multi["question"] == "verify_steps"]
+    steps = steps.astype({"option": str})
+    picked = pd.crosstab(steps["response_id"], steps["option"]).clip(upper=1)
+    trust = survey_2026[["response_id", "trust_2026"]].dropna().astype({"trust_2026": str})
+    d = trust.merge(picked, left_on="response_id", right_index=True)
+    return d.drop(columns="response_id").groupby("trust_2026").mean(), d[
+        "trust_2026"
+    ].value_counts()
+
+
+def test_q5_title_states_the_computed_values(figures, survey_2026, survey_2026_multi):
+    t, _ = steps_by_trust(survey_2026, survey_2026_multi)
+    asis = t.loc[LEVELS, "Use as-is"]
+    title = plain(figures["fig-q5"].layout.title.text)
+    assert title == (
+        f"The most trusting use AI output as-is far more often: {asis.iloc[-1]:.0%} do, "
+        f"against {asis.iloc[0]:.0%} of those who distrust it"
+    )
+    assert numbers(title) == ["34%", "3%"]  # pinned: a data change must fail here
+    assert asis.idxmax() == LEVELS[-1] and asis.idxmin() == LEVELS[0]
+    assert asis.iloc[-1] - asis.iloc[:-1].max() > 0.10  # "far more often"
+    assert t.loc[LEVELS, "Read official docs"].is_monotonic_decreasing
+
+
+def test_q5_heatmap_shows_five_levels_by_seven_steps(figures, survey_2026, survey_2026_multi):
+    t, n = steps_by_trust(survey_2026, survey_2026_multi)
+    shown = t.loc[LEVELS].drop(columns="I do not use AI tools.")
+    steps = shown.mean().sort_values(ascending=False).index
+    heat = next(tr for tr in figures["fig-q5"].data if tr.type == "heatmap")
+    assert (len(heat.y), len(heat.x)) == (5, 7)
+    assert np.array(heat.z) == pytest.approx(t.loc[LEVELS, steps].to_numpy())  # approx: no nesting
+    assert n[LEVELS].min() >= MIN_GROUP > n.drop(LEVELS).max()  # "Not sure" (63) left out
 
 
 def test_every_figure_follows_the_house_style(figures):
