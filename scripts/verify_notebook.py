@@ -204,8 +204,9 @@ def check(nb: nbformat.NotebookNode, expected: Expected) -> list[str]:
 
 
 # Parameters, not data. MIN_N is MIN_GROUP in the project package's metrics.py:
-# the smallest group whose share is shown.
+# the smallest group whose share is shown; MIN_N_LANGUAGE is MIN_GROUP_LANGUAGE there.
 MIN_N = 100
+MIN_N_LANGUAGE = 300
 NOT_ASKED = "—"
 QUESTIONS = ["attitude", "trust"]
 FILLED_COLUMNS = ["age_band", "years_code", "role", "country", "ai_user", "attitude", "trust"]
@@ -835,6 +836,68 @@ def _q8(data: dict[str, pd.DataFrame]) -> Expected:
     }
 
 
+def _languages() -> dict[str, str | None]:
+    """Survey language -> GitHub language (None: no counterpart), read from the mapping file by
+    path, so this script never imports or names the package."""
+    (path,) = ROOT.glob("src/*/mapping_data/languages.csv")
+    table = pd.read_csv(path, dtype=str, keep_default_na=False)
+    pairs = zip(table["survey_name"], table["github_name"], strict=True)
+    return {name: github or None for name, github in pairs}
+
+
+def _q9_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
+    """Q9: per language, among respondents who worked with it, the share who also listed it as
+    used with AI (definition A'); languages with at least MIN_N_LANGUAGE users and a GitHub
+    counterpart; world pushers 2022 Q4 to the latest quarter; Spearman as the correlation of
+    ranks."""
+    multi, world = data["survey_2026_multi"], data["gh_language_world"]
+    worked = multi[multi["question"] == "languages_worked"].astype({"option": str})
+    ai = multi[multi["question"] == "languages_ai"].astype({"option": str})
+    users = worked["option"].value_counts()
+    both = ai.merge(worked, on=["response_id", "option"])["option"].value_counts()
+    share = both.reindex(users.index, fill_value=0) / users
+    github = pd.Series(_languages()).reindex(users.index)
+    keep = users[(users >= MIN_N_LANGUAGE) & github.notna()].index
+    pushers = world.pivot_table(index="language", columns="period", values="num_pushers")
+    latest = world["period"].max()
+    growth = github[keep].map(pushers[latest] / pushers[GROWTH_START])
+    share = share[keep]
+    by_share = share.sort_values(ascending=False)
+    fastest = growth.idxmax()
+    return {
+        "languages": len(keep),
+        "smallest n": int(users[keep].min()),
+        "rho": share.rank().corr(growth.rank()),
+        "highest": by_share.iloc[0],
+        "second": by_share.iloc[1],
+        "lowest": by_share.iloc[-1],
+        "fastest growth": growth[fastest],
+        "fastest growth share": share[fastest],
+    }
+
+
+def _q9(data: dict[str, pd.DataFrame]) -> Expected:
+    v = _q9_values(data)
+    return {
+        # title: the rank correlation; footnote: languages, the rule, the smallest group
+        "fig-q9": [
+            f"{v['rho']:.2f}",
+            str(v["languages"]),
+            str(MIN_N_LANGUAGE),
+            f"{v['smallest n']:,}",
+        ],
+        "text-q9": [
+            _whole(v["highest"]),
+            _whole(v["second"]),
+            _whole(v["lowest"]),
+            str(v["languages"]),
+            f"{v['rho']:.2f}",
+            f"{v['fastest growth']:.1f}",
+            _whole(v["fastest growth share"]),
+        ],
+    }
+
+
 def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     """Every number the notebook shows, recomputed from the processed tables (keyed by table
     name, e.g. `survey_core`) and formatted as shown."""
@@ -851,6 +914,7 @@ def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     expected.update(_q6(data))
     expected.update(_q7(data))
     expected.update(_q8(data))
+    expected.update(_q9(data))
     return expected
 
 

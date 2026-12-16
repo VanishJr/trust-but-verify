@@ -11,8 +11,8 @@ import plotly.io as pio
 import pytest
 
 from notebook_io import NOTEBOOK, PLOTLY_MIME, figure_texts, plain, tagged
-from trust_but_verify.mappings import load_iso3
-from trust_but_verify.metrics import MIN_GROUP, share, use_share, user_trend
+from trust_but_verify.mappings import load_iso3, load_languages
+from trust_but_verify.metrics import MIN_GROUP, MIN_GROUP_LANGUAGE, share, use_share, user_trend
 from trust_but_verify.palette import (
     BLUE,
     GREY,
@@ -433,6 +433,50 @@ def test_q8_map_and_scatter_show_every_country_with_100_answers(figures, core, g
     points = [(x, y) for tr in figures["fig-q8b"].data for x, y in zip(tr.x, tr.y, strict=True)]
     want = sorted(zip(t["growth"], t["share"], strict=True))
     assert np.array(sorted(points)) == pytest.approx(np.array(want))  # approx: no nesting
+
+
+def language_table(survey_2026_multi, gh_language_world):
+    worked = survey_2026_multi[survey_2026_multi["question"] == "languages_worked"]
+    ai = survey_2026_multi[survey_2026_multi["question"] == "languages_ai"]
+    both = ai.merge(worked, on=["response_id", "option"])
+    t = pd.DataFrame(
+        {
+            "n": worked["option"].astype(str).value_counts(),
+            "ai": both["option"].astype(str).value_counts(),
+        }
+    ).fillna(0)
+    t["github"] = t.index.map(load_languages())
+    t = t[(t["n"] >= MIN_GROUP_LANGUAGE) & t["github"].notna()]
+    pushers = gh_language_world.pivot_table(
+        index="language", columns="period", values="num_pushers"
+    )
+    return t.assign(
+        share=t["ai"] / t["n"], growth=t["github"].map(pushers["2026Q2"] / pushers["2022Q4"])
+    )
+
+
+def test_q9_title_states_the_computed_values(figures, survey_2026_multi, gh_language_world):
+    t = language_table(survey_2026_multi, gh_language_world)
+    rho = t["share"].rank().corr(t["growth"].rank())
+    title = plain(figures["fig-q9"].layout.title.text)
+    assert title == (
+        "Languages used more with AI grew faster on GitHub, but the link is moderate: "
+        f"rank correlation {rho:.2f}"
+    )
+    assert numbers(title) == ["0.34"] and 0.3 <= rho < 0.5  # "moderate"
+    # the reading: the two highest and the lowest share, and the fastest growth
+    assert t["share"].nlargest(2).index.tolist() == ["TypeScript", "Python"]
+    assert t["share"].idxmin() == "Assembly"
+    assert t["growth"].idxmax() == "Zig" and t.loc["Zig", "share"] < t["share"].median()
+
+
+def test_q9_plots_33_languages_on_a_log_growth_axis(figures, survey_2026_multi, gh_language_world):
+    t = language_table(survey_2026_multi, gh_language_world)
+    assert len(t) == 33 and t["growth"].notna().all() and "SQL" not in t.index
+    points = [(x, y) for tr in figures["fig-q9"].data for x, y in zip(tr.x, tr.y, strict=True)]
+    want = sorted(zip(t["share"], t["growth"], strict=True))
+    assert np.array(sorted(points)) == pytest.approx(np.array(want))  # approx: no nesting
+    assert figures["fig-q9"].layout.yaxis.type == "log"
 
 
 def test_every_figure_follows_the_house_style(figures):
