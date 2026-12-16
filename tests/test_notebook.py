@@ -479,6 +479,49 @@ def test_q9_plots_33_languages_on_a_log_growth_axis(figures, survey_2026_multi, 
     assert figures["fig-q9"].layout.yaxis.type == "log"
 
 
+TOPICS = ["chatgpt", "llm", "ai-agents", "mcp", "claude-code"]
+
+
+def topic_table(gh_topic_world):
+    t = gh_topic_world[gh_topic_world["topic"].isin(TOPICS)]
+    t = t.pivot_table(index="period", columns="topic", values="num_pushers")
+    periods = sorted(p for p in gh_topic_world["period"].unique() if p >= "2022Q1")
+    return t.reindex(periods).fillna(0)
+
+
+def test_q10_title_states_the_computed_values(figures, gh_topic_world):
+    t = topic_table(gh_topic_world)
+    title = plain(figures["fig-q10"].layout.title.text)
+    assert title == (
+        "Agent topics dwarf the ChatGPT wave: claude-code reached "
+        f"{t['claude-code'].iloc[-1]:,.0f} pushers, chatgpt peaked at {t['chatgpt'].max():,.0f}"
+    )
+    assert numbers(title) == ["24,141", "3,090"]  # pinned: a data change must fail here
+    assert t["chatgpt"].idxmax().startswith("2023")
+    for topic in ("ai-agents", "mcp", "claude-code"):  # "dwarf"
+        assert t[topic].iloc[-1] > 5 * t["chatgpt"].max()
+
+
+def test_q10_reading_holds(gh_topic_world, gh_economy_quarter):
+    t = topic_table(gh_topic_world)
+    llm = t.loc[t["llm"] > 0, "llm"]
+    assert llm.is_monotonic_increasing and llm.index[0] == "2023Q1"  # "grew every quarter"
+    after_peak = t.loc[t["chatgpt"].idxmax() :, "chatgpt"]
+    assert (
+        after_peak.idxmin() == "2025Q4" and after_peak.iloc[-1] > after_peak.min()
+    )  # "rose again"
+    pushes = gh_economy_quarter.groupby("period")["git_pushes"].sum()
+    assert 1.8 < pushes["2026Q2"] / pushes["2025Q2"] < 2  # "almost doubled in the last year"
+
+
+def test_q10_plots_every_topic_in_every_quarter(figures, gh_topic_world):
+    t = topic_table(gh_topic_world)
+    lines = {tr.name: tr for tr in figures["fig-q10"].data if tr.mode == "lines"}
+    assert set(lines) == set(TOPICS) and len(t) == 18
+    for topic, tr in lines.items():
+        assert list(tr.y) == pytest.approx(t[topic].tolist()), topic
+
+
 def test_every_figure_follows_the_house_style(figures):
     assert figures
     for tag, fig in figures.items():

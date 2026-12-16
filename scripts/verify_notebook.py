@@ -55,6 +55,7 @@ _REMOVED_FIRST = [
     r"\]\([^)]*\)",  # link targets
     r"https?://\S+",  # bare URLs
     r"<[^>]*>",  # HTML tags
+    r"%\{[^}]*\}",  # Plotly template placeholders, filled from the data on hover
 ]
 # A sign belongs to the number when nothing but the start, a space, "(", "[" or "=" is
 # before it: "−0.51" and "= -0.51" are negative, "82%-85%" and "- 29%" are not.
@@ -898,6 +899,67 @@ def _q9(data: dict[str, pd.DataFrame]) -> Expected:
     }
 
 
+# GitHub lists a topic or language for an economy and quarter only when it has more than 100
+# pushers (data/README.md, "Innovation Graph threshold"); quoted in the Q10 caveats.
+LISTING_THRESHOLD = 100
+AI_TOPICS = ["chatgpt", "llm", "ai-agents", "mcp", "claude-code"]
+AGENT_TOPICS = ["ai-agents", "mcp", "claude-code"]
+TOPICS_FROM = "2022Q1"
+
+
+def _q10_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
+    """Q10: world pushers per AI topic and quarter (an unlisted quarter counts as 0), and world
+    git pushes summed across economies."""
+    topics, economy = data["gh_topic_world"], data["gh_economy_quarter"]
+    periods = sorted(p for p in topics["period"].unique() if p >= TOPICS_FROM)
+    t = topics[topics["topic"].isin(AI_TOPICS)]
+    t = t.pivot_table(index="period", columns="topic", values="num_pushers")
+    t = t.reindex(periods).fillna(0)
+    chatgpt = t["chatgpt"]
+    after_peak = chatgpt.loc[chatgpt.idxmax() :]
+    last = periods[-1]
+    year_before = periods[-5]
+    start_of_year = f"{year_before[:4]}Q1"
+    pushes = economy.groupby("period")["git_pushes"].sum() / 1e6
+    return {
+        "chatgpt peak": chatgpt.max(),
+        "chatgpt low after peak": after_peak.min(),
+        "chatgpt last": chatgpt[last],
+        "llm last": t.loc[last, "llm"],
+        "claude-code last": t.loc[last, "claude-code"],
+        "agents at the start of the year before": t.loc[start_of_year, AGENT_TOPICS].max(),
+        "agents last, low": t.loc[last, AGENT_TOPICS].min(),
+        "agents last, high": t.loc[last, AGENT_TOPICS].max(),
+        "pushes at the chatgpt peak": pushes[chatgpt.idxmax()],
+        "pushes a year before": pushes[year_before],
+        "pushes last": pushes[last],
+    }
+
+
+def _q10(data: dict[str, pd.DataFrame]) -> Expected:
+    v = _q10_values(data)
+
+    def count(key: str) -> str:
+        return f"{v[key]:,.0f}"
+
+    return {
+        "fig-q10": [count("claude-code last"), count("chatgpt peak")],
+        "text-q10": [
+            count("chatgpt peak"),
+            count("chatgpt low after peak"),
+            count("chatgpt last"),
+            count("llm last"),
+            count("agents at the start of the year before"),
+            count("agents last, low"),
+            count("agents last, high"),
+            count("pushes at the chatgpt peak"),
+            count("pushes a year before"),
+            count("pushes last"),
+            str(LISTING_THRESHOLD),
+        ],
+    }
+
+
 def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     """Every number the notebook shows, recomputed from the processed tables (keyed by table
     name, e.g. `survey_core`) and formatted as shown."""
@@ -915,6 +977,7 @@ def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     expected.update(_q7(data))
     expected.update(_q8(data))
     expected.update(_q9(data))
+    expected.update(_q10(data))
     return expected
 
 

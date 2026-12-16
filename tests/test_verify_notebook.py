@@ -92,6 +92,7 @@ def test_an_html_entity_is_read_as_the_character_it_shows():
 def test_html_and_format_specs_are_not_data():
     assert numbers('<span style="color:#E07B39"><b>veterans</b></span> rose to 83%<br>') == ["83%"]
     assert numbers(".0%") == [] and numbers("%{y:.1%}") == []
+    assert numbers("%{fullData.name}, %{customdata[0]}: %{y:,.0f}") == []
 
 
 def test_figure_title_annotations_and_labels_are_checked():
