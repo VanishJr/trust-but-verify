@@ -66,6 +66,7 @@ def test_labels_code_and_links_are_not_data():
 def test_a_chart_type_name_is_not_data():
     assert numbers("**Intended chart:** 100% stacked bar chart") == []
     assert numbers("all bars reach 100% of respondents") == ["100%"]
+    assert numbers('locationmode="ISO-3"') == [] and numbers("ISO-31 codes") != []
 
 
 def test_a_band_label_in_the_plural_is_not_data():

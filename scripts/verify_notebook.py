@@ -47,6 +47,7 @@ CONSTANTS = [
     r"CC0 1\.0",
     r"16:9",
     r"100% stacked",  # a chart type
+    r"ISO-3(?!\d)",  # Plotly's name for three-letter country codes
 ]
 _REMOVED_FIRST = [
     r"```.*?```",  # fenced code
@@ -773,6 +774,67 @@ def _q7(data: dict[str, pd.DataFrame]) -> Expected:
     }
 
 
+# Countries named next to the top five in the Q8 map reading.
+CLOSE_TO_THE_TOP = ["US", "CA", "AU"]
+GROWTH_START = "2022Q4"
+
+
+def _q8_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
+    """Q8: distrust among current AI users by country (ISO-2) in the last year with the trust
+    question, countries with at least MIN_N answers; growth in GitHub developer accounts from
+    2022 Q4 to Q2 of that year; Spearman as the correlation of ranks."""
+    core, economy = data["survey_core"], data["gh_economy_quarter"]
+    users = core[core["ai_user"].fillna(False).astype(bool) & core["distrust"].notna()]
+    year = int(users["year"].max())
+    last = users[users["year"] == year]
+    by_country = last.groupby("iso2")["distrust"].agg(
+        n="count", share=lambda s: s.astype(bool).mean()
+    )
+    by_country = by_country[by_country["n"] >= MIN_N]
+    share = by_country["share"]
+    developers = economy.pivot_table(index="iso2", columns="period", values="developers")
+    growth = (developers[f"{year}Q2"] / developers[GROWTH_START]).reindex(share.index)
+    close = share[CLOSE_TO_THE_TOP]
+    return {
+        "highest": share.max(),
+        "lowest": share.min(),
+        "countries": len(share),
+        "smallest n": int(by_country["n"].min()),
+        "close to the top, low": close.min(),
+        "close to the top, high": close.max(),
+        "rho": share.rank().corr(growth.rank()),
+        "slowest growth": growth.min(),
+        "fastest growth": growth.max(),
+    }
+
+
+def _q8(data: dict[str, pd.DataFrame]) -> Expected:
+    v = _q8_values(data)
+    countries, smallest = str(v["countries"]), f"{v['smallest n']:,}"
+    rho = f"{v['rho']:.2f}"
+    return {
+        # title: highest and lowest; footnote: countries, the small-group rule, smallest group
+        "fig-q8a": [_whole(v["highest"]), _whole(v["lowest"]), countries, str(MIN_N), smallest],
+        "text-q8a": [
+            _whole(v["lowest"]),
+            _whole(v["highest"]),
+            countries,
+            str(MIN_N),
+            _whole(v["close to the top, low"]),
+            _whole(v["close to the top, high"]),
+        ],
+        # title: rank correlation and countries; footnote: countries, rule, smallest group
+        "fig-q8b": [rho, countries, countries, str(MIN_N), smallest],
+        "text-q8b": [
+            rho,
+            countries,
+            f"{v['slowest growth']:.1f}",
+            f"{v['fastest growth']:.1f}",
+            str(MIN_N),
+        ],
+    }
+
+
 def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     """Every number the notebook shows, recomputed from the processed tables (keyed by table
     name, e.g. `survey_core`) and formatted as shown."""
@@ -788,6 +850,7 @@ def expected_from_data(data: dict[str, pd.DataFrame]) -> Expected:
     expected.update(_q5(data))
     expected.update(_q6(data))
     expected.update(_q7(data))
+    expected.update(_q8(data))
     return expected
 
 

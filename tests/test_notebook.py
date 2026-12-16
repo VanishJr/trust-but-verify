@@ -11,6 +11,7 @@ import plotly.io as pio
 import pytest
 
 from notebook_io import NOTEBOOK, PLOTLY_MIME, figure_texts, plain, tagged
+from trust_but_verify.mappings import load_iso3
 from trust_but_verify.metrics import MIN_GROUP, share, use_share, user_trend
 from trust_but_verify.palette import (
     BLUE,
@@ -382,6 +383,56 @@ def test_q7_shows_two_bars_for_each_of_seven_tasks(figures, survey_2026):
     assert (bars["useful"].marker.color, bars["less satisfying"].marker.color) == (BLUE, ORANGE)
     assert sorted(bars["useful"].x) == pytest.approx(sorted(t["useful"]))
     assert sorted(bars["less satisfying"].x) == pytest.approx(sorted(t["less"]))
+
+
+EUROPE = {"AT", "BE", "BG", "CH", "CZ", "DE", "DK", "ES", "FI", "FR", "GB", "GR", "HU", "IE", "IT",
+          "NL", "NO", "PL", "PT", "RO", "RS", "RU", "SE", "SK", "UA"}  # fmt: skip
+AFRICA_ASIA = {"BD", "CN", "EG", "ID", "IL", "IN", "IR", "JP", "KE", "NG", "PH", "PK", "TW", "VN",
+               "ZA"}  # fmt: skip
+
+
+def distrust_by_country(core, gh_economy_quarter):
+    t = user_trend(core, "distrust", ["iso2"])
+    t = t[t["year"] == 2025].set_index("iso2")
+    dev = gh_economy_quarter.pivot_table(index="iso2", columns="period", values="developers")
+    return t.assign(growth=dev["2025Q2"] / dev["2022Q4"])
+
+
+def test_q8_titles_state_the_computed_values(figures, core, gh_economy_quarter):
+    t = distrust_by_country(core, gh_economy_quarter)
+    names = core[core["year"] == 2025].drop_duplicates("iso2").set_index("iso2")["country"]
+    hi, lo = t["share"].idxmax(), t["share"].idxmin()
+    title_a = plain(figures["fig-q8a"].layout.title.text)
+    assert title_a == (
+        f"Europe distrusts AI output most, Africa and Asia least: {t.loc[hi, 'share']:.0%} "
+        f"in {names[hi]} against {t.loc[lo, 'share']:.0%} in {names[lo]}"
+    )
+    assert numbers(title_a) == ["54%", "9%"] and (names[hi], names[lo]) == ("Finland", "Nigeria")
+    assert set(t["share"].nlargest(5).index) <= EUROPE
+    assert set(t["share"].nsmallest(5).index) <= AFRICA_ASIA
+    # the reading names them
+    assert t["share"].nlargest(5).index.tolist() == ["FI", "SE", "DE", "NO", "AT"]
+    assert t["share"].nsmallest(5).index.tolist() == ["NG", "BD", "KE", "PK", "VN"]
+    rho = t["share"].rank().corr(t["growth"].rank())
+    title_b = plain(figures["fig-q8b"].layout.title.text)
+    assert title_b == (
+        f"Faster-growing developer bases distrust AI less: rank correlation {rho:.2f} "
+        f"across {len(t)} countries"
+    )
+    assert numbers(title_b) == ["-0.51", "49"] and rho < -0.4
+
+
+def test_q8_map_and_scatter_show_every_country_with_100_answers(figures, core, gh_economy_quarter):
+    t = distrust_by_country(core, gh_economy_quarter)
+    assert t["growth"].notna().all() and t["n"].min() >= MIN_GROUP
+    iso3 = load_iso3()
+    geo = next(tr for tr in figures["fig-q8a"].data if tr.type == "choropleth")
+    assert dict(zip(geo.locations, geo.z, strict=True)) == pytest.approx(
+        {iso3[c]: s for c, s in t["share"].items()}
+    )
+    points = [(x, y) for tr in figures["fig-q8b"].data for x, y in zip(tr.x, tr.y, strict=True)]
+    want = sorted(zip(t["growth"], t["share"], strict=True))
+    assert np.array(sorted(points)) == pytest.approx(np.array(want))  # approx: no nesting
 
 
 def test_every_figure_follows_the_house_style(figures):
