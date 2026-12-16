@@ -1,4 +1,4 @@
-.PHONY: data test lint format app notebook verify chrome figures
+.PHONY: data test lint format app notebook verify chrome figures html
 
 data:
 	uv run python -m trust_but_verify.build
@@ -26,3 +26,6 @@ chrome:
 
 figures:
 	uv run python scripts/export_figures.py
+
+html:
+	uv run python scripts/export_html.py
