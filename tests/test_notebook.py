@@ -1,6 +1,7 @@
 """Tests on the committed analysis notebook: its stored outputs, and a fresh run of it."""
 
 import ast
+import math
 import re
 
 import nbformat
@@ -96,6 +97,25 @@ def value_labels(fig) -> list[tuple[str, bool]]:
     return labels
 
 
+def points_by_name(fig) -> dict[str, tuple[float, float]]:
+    """Every scatter point by the name in its hover text; a point's label, when it has one,
+    must be that name."""
+    points = {}
+    for trace in fig.data:
+        if trace.type != "scatter":
+            continue
+        for name, label, x, y in zip(trace.hovertext, trace.text, trace.x, trace.y, strict=True):
+            assert label in ("", name), f"the label {label!r} sits on the point of {name!r}"
+            points[name] = (x, y)
+    return points
+
+
+def assert_points(shown: dict, want: dict) -> None:
+    assert sorted(shown) == sorted(want)
+    names = sorted(want)
+    assert np.array([shown[k] for k in names]) == pytest.approx(np.array([want[k] for k in names]))
+
+
 def test_notebook_is_valid_and_run_top_to_bottom(notebook):
     nbformat.validate(notebook)
     counts = [c.execution_count for c in notebook.cells if c.cell_type == "code"]
@@ -132,6 +152,40 @@ def test_code_follows_the_course_conventions(notebook):
 def test_setup_cell_loads_the_core_table(notebook):
     out = tagged(notebook)["setup"].outputs[0].text
     assert out.strip() == "Loaded: 234,715 respondents, 4 survey years"
+
+
+def test_subtitle_claims_only_what_the_figures_show(notebook):
+    title = next(c for c in notebook.cells if c.get("id") == "title").source
+    assert "every day" not in title  # no figure measures daily use; Q1 counts any current use
+    assert "**How developers came to use AI tools and trust them only on conditions**" in title
+
+
+PARTS = [
+    "Use",
+    "Cooling and distrust",
+    "Trust that depends on checking",
+    "What developers use, keep and build",
+]
+
+
+def test_intro_and_conclusion_tell_the_same_parts(notebook):
+    cells = {c.get("id"): c.source for c in notebook.cells}
+    intro_parts = re.findall(r"^- \*\*(.+?)\.\*\*", cells["intro"], flags=re.MULTILINE)
+    conclusion_parts = re.findall(r"^\*\*(.+?)\.\*\*", cells["conclusion"], flags=re.MULTILINE)
+    # Q3 is about distrust by experience, not cooling by age, so the second part names both
+    assert intro_parts == conclusion_parts == PARTS
+    # the sections run by source and year, not by part; the intro says so, as the part cells do
+    assert "Q4 to Q7" in cells["part-2026"] and "Q8 to Q10" in cells["part-github"]
+    for sections in ("Q1 to Q3", "Q4 to Q7", "Q8 to Q10"):
+        assert sections in cells["intro"], sections
+    # the conclusion sets cooling (youngest, Q2) against distrust (most experienced, Q3)
+    assert "The youngest users are the least favourable" in cells["conclusion"]
+
+
+def test_conclusion_makes_the_claims_of_the_titles(notebook):
+    text = tagged(notebook)["text-conclusion"].source
+    assert "highest in Western countries and lowest in Africa and Asia" in text  # Q8a
+    assert "but only weakly" in text and "moderate" not in text  # Q9
 
 
 def test_q1_title_states_the_computed_values(figures, core):
@@ -303,6 +357,22 @@ def test_q5_title_states_the_computed_values(figures, survey_2026, survey_2026_m
     assert set(t.loc[LEVELS].idxmax(axis=1)) == {"Run it locally"}
 
 
+# The heatmap's shorter row labels, as typed in the figure cell
+SHORT_LEVELS = dict(
+    zip(
+        [
+            "Do not trust it for most work tasks",
+            "Trust it for low-risk tasks only",
+            "Trust it when the output is easy to verify",
+            "Trust it for many tasks, not important decisions",
+            "Trust it for many tasks, incl. important decisions",
+        ],
+        LEVELS,
+        strict=True,
+    )
+)
+
+
 def test_q5_heatmap_shows_five_levels_by_seven_steps(figures, survey_2026, survey_2026_multi):
     t, n = steps_by_trust(survey_2026, survey_2026_multi)
     shown = t.loc[LEVELS].drop(columns="I do not use AI tools.")
@@ -311,6 +381,10 @@ def test_q5_heatmap_shows_five_levels_by_seven_steps(figures, survey_2026, surve
     assert (len(heat.y), len(heat.x)) == (5, 7)
     assert np.array(heat.z) == pytest.approx(t.loc[LEVELS, steps].to_numpy())  # approx: no nesting
     assert n[LEVELS].min() >= MIN_GROUP > n.drop(LEVELS).max()  # "Not sure" (63) left out
+    # each cell sits in the row and the column of its own trust level and step
+    rows = [SHORT_LEVELS[plain(label)] for label in heat.y]
+    columns = [plain(label).replace("/ ", "/") for label in heat.x]
+    assert rows == LEVELS and columns == list(steps)
 
 
 def agents(survey_2026_multi):
@@ -337,15 +411,12 @@ def test_q6_title_states_the_computed_values(figures, survey_2026_multi):
 def test_q6_plots_every_agent_with_100_users(figures, survey_2026_multi):
     t = agents(survey_2026_multi)
     shown = t[t["n"] >= MIN_GROUP]
-    points = [
-        (x, y)
-        for tr in figures["fig-q6"].data
-        if tr.type == "scatter"
-        for x, y in zip(tr.x, tr.y, strict=True)
-    ]
-    assert len(points) == len(shown) == 27
-    want = sorted(zip(shown["used"], shown["kept"], strict=True))
-    assert np.array(sorted(points)) == pytest.approx(np.array(want))  # approx: no nesting
+    assert len(shown) == 27
+    points = points_by_name(figures["fig-q6"])  # each name at its own point
+    assert_points(points, {a: (r["used"], r["kept"]) for a, r in shown.iterrows()})
+    grey = next(tr for tr in figures["fig-q6"].data if tr.name == "other")
+    opacity = 1 if grey.marker.opacity is None else grey.marker.opacity
+    assert grey.marker.color == GREY and opacity < 1  # the grey cluster overlaps
     pairs = survey_2026_multi.astype({"question": str, "option": str})
     columns = ["response_id", "option"]
     used = set(map(tuple, pairs.loc[pairs["question"] == "agents_used", columns].to_numpy()))
@@ -380,17 +451,32 @@ def test_q7_title_states_the_computed_values(figures, survey_2026):
     assert t["less"].nlargest(2).index.tolist() == ["implementation", "communication"]
 
 
+# The task names on the Q7 bars, as typed in the figure cell
+TASK_NAMES = {
+    "design": "Design",
+    "implementation": "Implementation",
+    "review": "Review",
+    "debugging_refactoring": "Debugging/refactoring",
+    "documentation": "Documentation",
+    "architecture_exploration": "Architecture exploration",
+    "communication": "Communication",
+}
+
+
 def test_q7_shows_two_bars_for_each_of_seven_tasks(figures, survey_2026):
     t = task_shares(survey_2026)
     bars = {tr.name: tr for tr in figures["fig-q7"].data if tr.type == "bar"}
     assert list(bars) == ["useful", "less satisfying"]
     assert (bars["useful"].marker.color, bars["less satisfying"].marker.color) == (BLUE, ORANGE)
-    assert sorted(bars["useful"].x) == pytest.approx(sorted(t["useful"]))
-    assert sorted(bars["less satisfying"].x) == pytest.approx(sorted(t["less"]))
+    assert set(TASK_NAMES) == set(TASKS)
+    for name, column in (("useful", "useful"), ("less satisfying", "less")):
+        shown = dict(zip(bars[name].y, bars[name].x, strict=True))  # each task at its own bar
+        assert shown == pytest.approx({TASK_NAMES[k]: v for k, v in t[column].items()}), name
 
 
-EUROPE = {"AT", "BE", "BG", "CH", "CZ", "DE", "DK", "ES", "FI", "FR", "GB", "GR", "HU", "IE", "IT",
-          "NL", "NO", "PL", "PT", "RO", "RS", "RU", "SE", "SK", "UA"}  # fmt: skip
+# Western Europe, and the United States, Canada, Australia and New Zealand
+WEST = {"AT", "BE", "CH", "DE", "DK", "ES", "FI", "FR", "GB", "IE", "IT", "NL", "NO", "PT", "SE",
+        "US", "CA", "AU", "NZ"}  # fmt: skip
 AFRICA_ASIA = {"BD", "CN", "EG", "ID", "IL", "IN", "IR", "JP", "KE", "NG", "PH", "PK", "TW", "VN",
                "ZA"}  # fmt: skip
 
@@ -408,22 +494,25 @@ def test_q8_titles_state_the_computed_values(figures, core, gh_economy_quarter):
     hi, lo = t["share"].idxmax(), t["share"].idxmin()
     title_a = plain(figures["fig-q8a"].layout.title.text)
     assert title_a == (
-        f"Europe distrusts AI output most, Africa and Asia least: {t.loc[hi, 'share']:.0%} "
-        f"in {names[hi]} against {t.loc[lo, 'share']:.0%} in {names[lo]}"
+        f"Western countries distrust AI output most, Africa and Asia least: "
+        f"{t.loc[hi, 'share']:.0%} in {names[hi]}, {t.loc[lo, 'share']:.0%} in {names[lo]}"
     )
     assert numbers(title_a) == ["54%", "9%"] and (names[hi], names[lo]) == ("Finland", "Nigeria")
-    assert set(t["share"].nlargest(5).index) <= EUROPE
+    # "Western countries": the top ten, not only the top five (the US, Canada and Australia
+    # are as high as most of Western Europe; eastern and southern Europe are lower)
+    assert set(t["share"].nlargest(10).index) <= WEST
     assert set(t["share"].nsmallest(5).index) <= AFRICA_ASIA
     # the reading names them
     assert t["share"].nlargest(5).index.tolist() == ["FI", "SE", "DE", "NO", "AT"]
     assert t["share"].nsmallest(5).index.tolist() == ["NG", "BD", "KE", "PK", "VN"]
     rho = t["share"].rank().corr(t["growth"].rank())
     title_b = plain(figures["fig-q8b"].layout.title.text)
+    minus = f"{rho:.2f}".replace("-", "−")  # the typographic minus, as in the reading
     assert title_b == (
-        f"Faster-growing developer bases distrust AI less: rank correlation {rho:.2f} "
+        f"Faster-growing developer bases distrust AI less: rank correlation {minus} "
         f"across {len(t)} countries"
     )
-    assert numbers(title_b) == ["-0.51", "49"] and rho < -0.4
+    assert numbers(title_b) == ["-0.51", "49"] and rho < -0.4 and "−0.51" in title_b
 
 
 def test_q8_map_and_scatter_show_every_country_with_100_answers(figures, core, gh_economy_quarter):
@@ -434,9 +523,17 @@ def test_q8_map_and_scatter_show_every_country_with_100_answers(figures, core, g
     assert dict(zip(geo.locations, geo.z, strict=True)) == pytest.approx(
         {iso3[c]: s for c, s in t["share"].items()}
     )
-    points = [(x, y) for tr in figures["fig-q8b"].data for x, y in zip(tr.x, tr.y, strict=True)]
-    want = sorted(zip(t["growth"], t["share"], strict=True))
-    assert np.array(sorted(points)) == pytest.approx(np.array(want))  # approx: no nesting
+    names = core[core["year"] == 2025].drop_duplicates("iso2").set_index("iso2")["country"]
+    points = points_by_name(figures["fig-q8b"])  # each name at its own point
+    assert_points(points, {names[c]: (r["growth"], r["share"]) for c, r in t.iterrows()})
+
+
+def test_q8_map_leaves_countries_without_data_white(figures):
+    fig = figures["fig-q8a"]
+    geo = fig.layout.geo
+    # white, so that the lightest blue (Nigeria, Kenya) stands apart from "no data"
+    assert geo.landcolor == "white" and geo.showcountries and geo.countrycolor == LIGHT_GREY
+    assert "other countries in white" in " ".join(figure_texts(fig))
 
 
 def language_table(survey_2026_multi, gh_language_world):
@@ -464,10 +561,11 @@ def test_q9_title_states_the_computed_values(figures, survey_2026_multi, gh_lang
     rho = t["share"].rank().corr(t["growth"].rank())
     title = plain(figures["fig-q9"].layout.title.text)
     assert title == (
-        "Languages used more with AI grew faster on GitHub, but the link is moderate: "
+        "Languages used more with AI tended to grow faster on GitHub, but only weakly: "
         f"rank correlation {rho:.2f}"
     )
-    assert numbers(title) == ["0.34"] and 0.3 <= rho < 0.5  # "moderate"
+    # "only weakly": with 33 languages a correlation this size could also come by chance
+    assert numbers(title) == ["0.34"] and 0.2 <= rho < 0.4
     # the reading: the two highest and the lowest share, and the fastest growth
     assert t["share"].nlargest(2).index.tolist() == ["TypeScript", "Python"]
     assert t["share"].idxmin() == "Assembly"
@@ -477,10 +575,22 @@ def test_q9_title_states_the_computed_values(figures, survey_2026_multi, gh_lang
 def test_q9_plots_33_languages_on_a_log_growth_axis(figures, survey_2026_multi, gh_language_world):
     t = language_table(survey_2026_multi, gh_language_world)
     assert len(t) == 33 and t["growth"].notna().all() and "SQL" not in t.index
-    points = [(x, y) for tr in figures["fig-q9"].data for x, y in zip(tr.x, tr.y, strict=True)]
-    want = sorted(zip(t["share"], t["growth"], strict=True))
-    assert np.array(sorted(points)) == pytest.approx(np.array(want))  # approx: no nesting
-    assert figures["fig-q9"].layout.yaxis.type == "log"
+    points = points_by_name(figures["fig-q9"])  # each name at its own point
+    assert_points(points, {lang: (r["share"], r["growth"]) for lang, r in t.iterrows()})
+    yaxis = figures["fig-q9"].layout.yaxis
+    assert yaxis.type == "log" and yaxis.range is not None
+    # the axis runs from the doubling below the slowest language to the one above the fastest,
+    # so every point sits between two ticks
+    low, high = (10**end for end in yaxis.range)
+    assert low <= t["growth"].min() and t["growth"].max() <= high
+    assert all(round(math.log2(end), 9).is_integer() for end in (low, high))
+    assert low * 2 > t["growth"].min() and high / 2 < t["growth"].max()
+
+
+def test_q9_reading_calls_the_link_weak(notebook):
+    text = tagged(notebook)["text-q9"].source
+    assert "a weak link" in text and "moderate" not in text
+    assert "could also appear by chance" in text
 
 
 TOPICS = ["chatgpt", "llm", "ai-agents", "mcp", "claude-code"]
@@ -516,6 +626,10 @@ def test_q10_reading_holds(gh_topic_world, gh_economy_quarter):
     )  # "rose again"
     pushes = gh_economy_quarter.groupby("period")["git_pushes"].sum()
     assert 1.8 < pushes["2026Q2"] / pushes["2025Q2"] < 2  # "almost doubled in the last year"
+    # "dwarf" still holds per world git push: the caveat quotes these ratios
+    peak = t["chatgpt"].max() / pushes[t["chatgpt"].idxmax()]
+    ratios = t.loc["2026Q2", ["ai-agents", "mcp", "claude-code"]] / pushes["2026Q2"] / peak
+    assert 2 < ratios.min() and ratios.max() < 3
 
 
 def test_q10_plots_every_topic_in_every_quarter(figures, gh_topic_world):

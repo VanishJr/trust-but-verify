@@ -7,7 +7,7 @@ import plotly.express as px
 import pytest
 
 from export_figures import FIGURES, MANIFEST, export, figure_hash, file_hash, png_size
-from notebook_io import PLOTLY_MIME, load, tagged
+from notebook_io import NOTEBOOK, PLOTLY_MIME, load, tagged
 
 
 def notebook_file(tmp_path, **figs):
@@ -65,6 +65,13 @@ def test_committed_pngs_match_the_notebook_figures(notebook):
     )
     assert sorted(p.name for p in FIGURES.glob("*.png")) == names
     assert all(png_size(FIGURES / name) == (1920, 1080) for name in names)
+
+
+@pytest.mark.chrome
+def test_committed_pngs_are_fresh_renders_of_the_figures(tmp_path, chrome):
+    # the manifest only checks itself; a fresh render catches a PNG swapped with its hash
+    for path in export(NOTEBOOK, tmp_path):
+        assert path.read_bytes() == (FIGURES / path.name).read_bytes(), f"{path.name}: stale"
 
 
 def test_committed_pngs_were_made_from_the_current_figures(notebook):

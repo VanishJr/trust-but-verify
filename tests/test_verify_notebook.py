@@ -41,6 +41,40 @@ def test_untagged_prose_with_a_number_is_a_problem():
     ]
 
 
+def test_a_raw_cell_is_read_like_prose():
+    # a raw cell is not run, but the HTML report shows it
+    raw = nbformat.v4.new_raw_cell("The top agent was used by 90% of all developers.")
+    assert check(nb(raw), {}) == ["raw cell 0: unverified numbers ['90%']"]
+
+
+def test_a_number_in_a_code_comment_is_a_problem():
+    # comments show in the notebook and the HTML report, so they quote no data
+    cell = nbformat.v4.new_code_cell("# The top agent keeps 90% of its users\nx = 1")
+    assert check(nb(cell), {}) == [
+        "code cell 0: numbers in code comments ['90%']; a comment quotes no data"
+    ]
+    labels = "# Step 1: Plotly Express base chart\n# from 2022 Q4, as in Q8, for 18–24s\nx = 1"
+    assert check(nb(nbformat.v4.new_code_cell(labels)), {}) == []
+
+
+def test_footnote_numbers_are_read_in_order():
+    fig = px.scatter(x=[1], y=[2], title="The top agent keeps 46% of its users")
+    fig.add_annotation(
+        text="27 of 33 agents shown. Smallest group n = 114.",
+        xref="paper",
+        yref="paper",
+        x=0,
+        y=-0.1,
+    )
+    cell = fig_cell(fig, "fig-x")
+    # a figure's entry lists its footnote's numbers last, in the order shown
+    assert check(nb(cell), {"fig-x": ["46%", "27", "33", "114"]}) == []
+    assert check(nb(cell), {"fig-x": ["46%", "33", "27", "114"]}) == [
+        "fig-x: footnote numbers in the wrong order: shown ['27', '33', '114'], "
+        "expected ['33', '27', '114']"
+    ]
+
+
 def test_tagged_prose_must_match_the_recomputed_numbers():
     cell = md("Distrust rose from 24% to 37% (n = 1,281).", tag="text-x")
     assert check(nb(cell), {"text-x": ["24%", "37%", "1,281"]}) == []

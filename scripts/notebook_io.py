@@ -91,6 +91,16 @@ def _items(value) -> list[str]:
     return [] if value in (None, "") else [str(value)]
 
 
+def footnotes(fig: go.Figure) -> list[str]:
+    """The texts placed on the figure as a whole (paper coordinates on both axes), such as the
+    source and base note under a chart, in order."""
+    return [
+        plain(annotation.text or "")
+        for annotation in fig.layout.annotations
+        if annotation.xref == "paper" and annotation.yref == "paper"
+    ]
+
+
 def figure_texts(fig: go.Figure) -> list[str]:
     """Every text a reader sees on a figure, in this order: title, annotations, trace labels
     (heatmap cells row by row), axis titles and tick texts, the colour bar title, hover text

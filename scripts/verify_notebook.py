@@ -5,11 +5,16 @@ here from the processed tables with plain pandas; this script does not import th
 package, so a bug there cannot hide itself.
 
 Rules:
-- A markdown cell's numbers must equal the numbers registered under its tag, in the same
-  order (no tag, or no entry: it must contain none).
+- A markdown or raw cell's numbers must equal the numbers registered under its tag, in the
+  same order (no tag, or no entry: it must contain none). A raw cell is not run, but the HTML
+  report shows it.
 - The `setup` cell's printed numbers must equal its entry, in the same order.
 - A `fig-*` cell's numbers (title, annotations, trace labels, heatmap cells, axis titles,
-  colour bar title, hover text) must equal its entry, in any order.
+  colour bar title, hover text) must equal its entry, in any order. The entry lists the
+  footnote's numbers (annotations on the figure as a whole) last, and those must be shown in
+  the same order.
+- A code comment contains no numbers except labels (years, question numbers, ranges, and the
+  "Step 1" / "Step 2" headings of a figure cell): comments show in the notebook and the report.
 - A number keeps its sign: a `-` or `−` directly before it, at the start or after a space,
   `(`, `[` or `=`, is part of it and shown as `-`.
 - An `eda-*` cell's displayed table must equal its entry, cell by cell, as text.
@@ -23,13 +28,14 @@ Usage: `make verify` (after `make notebook`).
 import html
 import re
 import sys
+import tokenize
 from collections import Counter
 from io import StringIO
 
 import nbformat
 import pandas as pd
 
-from notebook_io import PLOTLY_MIME, ROOT, figure, figure_texts, load, table_html
+from notebook_io import PLOTLY_MIME, ROOT, figure, figure_texts, footnotes, load, table_html
 
 Expected = dict[str, list[str] | pd.DataFrame]
 
@@ -118,6 +124,29 @@ def _unread_output(name: str, tag: str | None, cell: nbformat.NotebookNode) -> l
     ]
 
 
+# The headings of a figure cell's two steps ("# Step 1: Plotly Express base chart"), labels.
+_STEP_HEADING = re.compile(r"^#\s*Step \d:")
+
+
+def _numbers_in_comments(name: str, source: str) -> list[str]:
+    """A problem when a code comment quotes a number that is not a label."""
+    tokens = tokenize.generate_tokens(StringIO(source).readline)
+    comments = [token.string for token in tokens if token.type == tokenize.COMMENT]
+    found = [n for comment in comments for n in numbers(_STEP_HEADING.sub("#", comment))]
+    if not found:
+        return []
+    return [f"{name}: numbers in code comments {found}; a comment quotes no data"]
+
+
+def _footnote_order(name: str, fig_footnotes: list[str], want: list[str]) -> list[str]:
+    """A problem when the footnote's numbers are not the last ones registered, in order."""
+    shown = [n for text in fig_footnotes for n in numbers(text)]
+    expected = want[len(want) - len(shown) :] if shown else []
+    if shown == expected:
+        return []
+    return [f"{name}: footnote numbers in the wrong order: shown {shown}, expected {expected}"]
+
+
 def _read_table(html: str) -> pd.DataFrame:
     """A displayed table read back as text, exactly as the reader sees it."""
     options = {"thousands": None, "keep_default_na": False}
@@ -153,28 +182,33 @@ def _review(nb: nbformat.NotebookNode, expected: Expected) -> tuple[list[str], d
         present.update(tags)
         name = tag or f"{cell.cell_type} cell {index}"
         want = expected.get(tag, []) if tag else []
+        prose = cell.cell_type in ("markdown", "raw")
         if cell.cell_type == "code":
             problems += _unread_output(name, tag, cell)
+            problems += _numbers_in_comments(name, cell.source)
 
-        if cell.cell_type == "markdown" or (tag or "").startswith("fig-") or tag == "setup":
+        if prose or (tag or "").startswith("fig-") or tag == "setup":
             if isinstance(want, pd.DataFrame):
                 problems.append(f"{name}: a table is registered, but the cell shows text")
                 continue
-            if cell.cell_type == "markdown":
+            fig = None
+            if prose:
                 found = numbers(cell.source)
             elif tag == "setup":
                 streams = [o for o in cell.get("outputs", []) if o.output_type == "stream"]
                 found = [n for output in streams for n in numbers(output.text)]
             else:
                 try:
-                    found = [n for text in figure_texts(figure(cell)) for n in numbers(text)]
+                    fig = figure(cell)
                 except ValueError as error:
                     problems.append(str(error))
                     continue
-            # Prose and printed lines are read in order; a figure's texts have no reading order.
-            cell_problems = _compare(
-                name, found, want, ordered=not tag or not tag.startswith("fig-")
-            )
+                found = [n for text in figure_texts(fig) for n in numbers(text)]
+            # Prose and printed lines are read in order; a figure's texts have no reading order,
+            # except its footnote.
+            cell_problems = _compare(name, found, want, ordered=fig is None)
+            if fig is not None and not cell_problems:
+                cell_problems = _footnote_order(name, footnotes(fig), want)
         elif (tag or "").startswith("eda-"):
             if not isinstance(want, pd.DataFrame):
                 problems.append(f"{name}: no expected table registered")
@@ -951,6 +985,8 @@ def _q9(data: dict[str, pd.DataFrame]) -> Expected:
             f"{v['rho']:.2f}",
             f"{v['fastest growth']:.1f}",
             _whole(v["fastest growth share"]),
+            # caveat: a weak link across this few languages could also come by chance
+            str(v["languages"]),
         ],
     }
 
@@ -977,6 +1013,9 @@ def _q10_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
     year_before = periods[-5]
     start_of_year = f"{year_before[:4]}Q1"
     pushes = economy.groupby("period")["git_pushes"].sum() / 1e6
+    # pushers per million world git pushes, against the chatgpt peak measured the same way
+    peak_per_push = chatgpt.max() / pushes[chatgpt.idxmax()]
+    agents_per_push = t.loc[last, AGENT_TOPICS] / pushes[last] / peak_per_push
     return {
         "chatgpt peak": chatgpt.max(),
         "chatgpt low after peak": after_peak.min(),
@@ -989,6 +1028,8 @@ def _q10_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
         "pushes at the chatgpt peak": pushes[chatgpt.idxmax()],
         "pushes a year before": pushes[year_before],
         "pushes last": pushes[last],
+        "agents per push against the peak, low": agents_per_push.min(),
+        "agents per push against the peak, high": agents_per_push.max(),
     }
 
 
@@ -1012,6 +1053,9 @@ def _q10(data: dict[str, pd.DataFrame]) -> Expected:
             count("pushes a year before"),
             count("pushes last"),
             str(LISTING_THRESHOLD),
+            # caveat: the agent topics against the chatgpt peak, per world git push
+            f"{v['agents per push against the peak, low']:.1f}",
+            f"{v['agents per push against the peak, high']:.1f}",
         ],
     }
 
