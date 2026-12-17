@@ -129,6 +129,25 @@ def test_html_and_format_specs_are_not_data():
     assert numbers("%{fullData.name}, %{customdata[0]}: %{y:,.0f}") == []
 
 
+def test_a_less_than_sign_does_not_hide_the_numbers_after_it():
+    # only a real tag is removed: "<" before a digit is text up to the next ">"
+    assert numbers("<5% in most of Africa and 95% in Scandinavia ->") == ["5%", "95%"]
+
+
+def test_an_x_before_a_number_is_a_times_sign():
+    assert numbers("x9.9 in Nigeria, X15 in Kenya, ×2.4 in China") == ["9.9", "15", "2.4"]
+    assert numbers("max9, v2x3") == []  # inside a word it is not a sign
+
+
+def test_html_in_prose_is_a_problem():
+    # the HTML report renders it: a form field or a comment could hold a number
+    cell = md('Distrust rose. <input value="92%"> <!-- 50% -->')
+    assert check(nb(cell), {}) == [
+        "markdown cell 0: HTML in prose ['<input value=\"92%\">', '<!-- 50% -->']; "
+        "write it in markdown"
+    ]
+
+
 def test_figure_title_annotations_and_labels_are_checked():
     fig = px.scatter(x=[1], y=[2], text=["41%"], title="Veterans distrust most: 41%")
     fig.add_annotation(text="n = 2,472")
@@ -183,6 +202,21 @@ def test_a_print_in_a_figure_or_table_cell_is_a_problem():
     assert check(nb(shown), {"eda-x": table}) != []
 
 
+def test_a_figure_output_holds_only_the_figure_and_its_png():
+    # a static viewer shows another copy, such as text/markdown, instead of the checked figure
+    cell = fig_cell(px.line(x=[1], y=[1]), "fig-x")
+    cell.outputs[0].data["image/png"] = "iVBORw0KGgo="
+    assert check(nb(cell), {"fig-x": []}) == []
+    cell.outputs[0].data["text/markdown"] = "Distrust reached 92%"
+    assert check(nb(cell), {"fig-x": []}) == [
+        "fig-x: output holds unchecked copies ['text/markdown']; keep the figure and its PNG only"
+    ]
+    table = pd.DataFrame({"2023": ["98.6%"]}, index=["ai_user"])
+    shown = table_cell(table, "eda-x")
+    shown.outputs[0].data["text/markdown"] = "| 2023 |\n| 99.9% |"
+    assert check(nb(shown), {"eda-x": table}) != []
+
+
 def test_setup_output_must_match_the_recomputed_numbers():
     cell = printed("Loaded: 234,715 respondents, 4 survey years\n", tag="setup")
     assert check(nb(cell), {"setup": ["234,715", "4"]}) == []
@@ -208,6 +242,11 @@ def test_figure_cell_without_output_is_a_problem():
 
 def test_script_is_independent_of_the_package():
     assert "trust_but_verify" not in (ROOT / "scripts/verify_notebook.py").read_text()
+
+
+def test_script_explains_its_rules_without_outside_labels():
+    # a label from a planning note means nothing to a reader of the repository
+    assert "definition A" not in (ROOT / "scripts/verify_notebook.py").read_text()
 
 
 def test_the_real_notebook_passes():

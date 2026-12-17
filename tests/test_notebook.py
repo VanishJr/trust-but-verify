@@ -11,7 +11,7 @@ import plotly.express as px
 import plotly.io as pio
 import pytest
 
-from notebook_io import NOTEBOOK, PLOTLY_MIME, figure_texts, plain, tagged
+from notebook_io import NOTEBOOK, PLOTLY_MIME, ROOT, figure_texts, plain, tagged
 from trust_but_verify.mappings import load_iso3, load_languages
 from trust_but_verify.metrics import MIN_GROUP, MIN_GROUP_LANGUAGE, share, use_share, user_trend
 from trust_but_verify.palette import (
@@ -158,6 +158,10 @@ def test_subtitle_claims_only_what_the_figures_show(notebook):
     title = next(c for c in notebook.cells if c.get("id") == "title").source
     assert "every day" not in title  # no figure measures daily use; Q1 counts any current use
     assert "**How developers came to use AI tools and trust them only on conditions**" in title
+    # the README and the package description make the same claim
+    for path in ("README.md", "pyproject.toml"):
+        text = (ROOT / path).read_text(encoding="utf-8")
+        assert "every day" not in text and "trust them only on conditions" in text, path
 
 
 PARTS = [
@@ -185,7 +189,19 @@ def test_intro_and_conclusion_tell_the_same_parts(notebook):
 def test_conclusion_makes_the_claims_of_the_titles(notebook):
     text = tagged(notebook)["text-conclusion"].source
     assert "highest in Western countries and lowest in Africa and Asia" in text  # Q8a
+    assert "tended to be lower where the developer base grew faster" in text  # Q8b
+    assert "not stable" in text  # Q8b, as the reading
     assert "but only weakly" in text and "moderate" not in text  # Q9
+
+
+def test_conclusion_claims_no_more_than_the_questions_asked(notebook):
+    text = tagged(notebook)["text-conclusion"].source
+    # Q6 asks what users want to use next, not what they kept
+    assert "kept the largest share" not in text and "want to keep using it" in text
+    # Q7 counts a decrease, not a net loss
+    assert "lost satisfaction" not in text
+    # Q10 shows one topic of 2023, not the whole first wave of AI on GitHub
+    assert "first AI wave" not in text and "`chatgpt` wave of 2023" in text
 
 
 def test_q1_title_states_the_computed_values(figures, core):
@@ -292,15 +308,36 @@ def test_q4_title_states_the_computed_values(figures, core, survey_2026):
     t, n = avoid_by_age(core, survey_2026)
     title = plain(figures["fig-q4"].layout.title.text)
     assert title == (
-        f"Fear for their skills holds the young back: {t.loc['18-24', FEAR]:.0%} of 18–24s "
-        f"avoid AI for it, against {t.loc['65+', FEAR]:.0%} of those 65+"
+        f"The young most often name fear for their skills: {t.loc['18-24', FEAR]:.0%} of 18–24s, "
+        f"against {t.loc['65+', FEAR]:.0%} of those 65+"
     )
     assert numbers(title) == ["29%", "4%"]  # pinned: a data change must fail here
-    assert t.loc[AGE_BANDS, FEAR].is_monotonic_decreasing  # "holds the young back"
+    assert t.loc[AGE_BANDS, FEAR].is_monotonic_decreasing  # "the young most often"
     assert t.loc[AGE_BANDS, NOT_AVOIDING].is_monotonic_increasing
     assert n.min() >= MIN_GROUP
     # the conclusion: the young who avoid AI most often name the fear for their skills
     assert t.loc["18-24"].drop(NOT_AVOIDING).idxmax() == FEAR
+
+
+def test_q4_reads_no_cause_into_a_stated_reason(notebook, figures):
+    # a stated reason for avoiding AI; the young do not use AI less (Q1), so nothing "holds
+    # them back"
+    cells = {c.get("id"): c.source for c in notebook.cells}
+    texts = [
+        cells["q4"],
+        cells["text-q4"],
+        cells["conclusion"],
+        figures["fig-q4"].layout.title.text,
+    ]
+    assert not [text for text in texts if re.search(r"\bhold", text)]
+
+
+# Q4 segments as typed in the figure cell; every other answer is one of the "Other reasons"
+SEGMENTS = {
+    FEAR: "Fear of losing skills or being replaced",
+    "Moral or ethical concerns": "Ethical concerns",
+    NOT_AVOIDING: "I do not avoid AI",
+}
 
 
 def test_q4_stacks_four_segments_with_fear_on_the_baseline(figures, core, survey_2026):
@@ -313,11 +350,13 @@ def test_q4_stacks_four_segments_with_fear_on_the_baseline(figures, core, survey
         "I do not avoid AI",
     ]
     assert [tr.marker.color for tr in bars] == [ORANGE, GREY, LIGHT_GREY, PALE_GREY]
-    assert dict(zip(bars[0].y, bars[0].x, strict=True)) == pytest.approx(
-        {band.replace("-", "–"): t.loc[band, FEAR] for band in AGE_BANDS}
-    )
-    totals = pd.concat([pd.Series(tr.x, index=tr.y) for tr in bars], axis=1).sum(axis=1)
-    assert totals.tolist() == pytest.approx([1.0] * len(AGE_BANDS))
+    # each segment of each band at its own value, the unlabelled ones too
+    segment = t.columns.map(lambda answer: SEGMENTS.get(answer, "Other reasons"))
+    want = t.T.groupby(segment).sum().T
+    for tr in bars:
+        assert dict(zip(tr.y, tr.x, strict=True)) == pytest.approx(
+            {band.replace("-", "–"): want.loc[band, tr.name] for band in AGE_BANDS}
+        ), tr.name
     assert not [s for tr in bars[1:] for s in (tr.text or []) if numbers(str(s))]  # accent only
 
 
@@ -424,6 +463,18 @@ def test_q6_plots_every_agent_with_100_users(figures, survey_2026_multi):
     assert admired <= used  # "keep" is a share of the agent's own users
 
 
+def test_q6_says_that_an_empty_answer_counts_as_not_keeping(figures, notebook, survey_2026_multi):
+    def answered(question):
+        return set(survey_2026_multi.loc[survey_2026_multi["question"] == question, "response_id"])
+
+    users = answered("agents_used")
+    empty = len(users - answered("agents_want")) / len(users)
+    assert f"{empty:.0%}" == "39%"  # pinned: many users, so the keep shares are lower bounds
+    assert "an empty answer counts as no" in " ".join(figure_texts(figures["fig-q6"]))
+    text = tagged(notebook)["text-q6"].source
+    assert "of the agent users left that question empty" in text and "lower bounds" in text
+
+
 def task_shares(survey_2026):
     rows = {}
     for task in TASKS:
@@ -432,6 +483,7 @@ def task_shares(survey_2026):
         rows[task] = {
             "useful": useful.isin(["Useful", "Very useful"]).mean(),
             "less": sat.isin(["Somewhat decreased", "Greatly decreased"]).mean(),
+            "more": sat.isin(["Somewhat improved", "Greatly improved"]).mean(),
         }
     return pd.DataFrame(rows).T
 
@@ -440,7 +492,7 @@ def test_q7_title_states_the_computed_values(figures, survey_2026):
     t = task_shares(survey_2026)
     title = plain(figures["fig-q7"].layout.title.text)
     assert title == (
-        f"Implementation gains most from AI and loses most satisfaction: "
+        f"Implementation gains most and leaves the most users less satisfied: "
         f"{t.loc['implementation', 'useful']:.0%} useful, "
         f"{t.loc['implementation', 'less']:.0%} less satisfying"
     )
@@ -449,6 +501,17 @@ def test_q7_title_states_the_computed_values(figures, survey_2026):
     # the reading: communication is the least useful, and second in lost satisfaction
     assert t["useful"].idxmin() == "communication"
     assert t["less"].nlargest(2).index.tolist() == ["implementation", "communication"]
+
+
+def test_q7_reading_tells_both_sides_of_the_satisfaction_question(notebook, survey_2026):
+    t = task_shares(survey_2026)
+    # the caveat: for every task more users said their satisfaction improved than decreased
+    assert (t["more"] > t["less"]).all()
+    cells = {c.get("id"): c.source for c in notebook.cells}
+    assert "improved" in cells["text-q7"]
+    # a decrease for some users is not a cost of the task
+    for cell in ("q7", "text-q7", "conclusion"):
+        assert not re.search(r"\bcost|lost satisfaction", cells[cell]), cell
 
 
 # The task names on the Q7 bars, as typed in the figure cell
@@ -479,6 +542,13 @@ WEST = {"AT", "BE", "CH", "DE", "DK", "ES", "FI", "FR", "GB", "IE", "IT", "NL", 
         "US", "CA", "AU", "NZ"}  # fmt: skip
 AFRICA_ASIA = {"BD", "CN", "EG", "ID", "IL", "IN", "IR", "JP", "KE", "NG", "PH", "PK", "TW", "VN",
                "ZA"}  # fmt: skip
+# Europe in two parts, as in the Q8 map reading
+NORTH_WEST = {"AT", "BE", "CH", "DE", "DK", "FI", "FR", "GB", "IE", "NL", "NO", "SE"}
+EAST_SOUTH = {"BG", "CZ", "ES", "GR", "HU", "IT", "PL", "PT", "RO", "RS", "RU", "SK", "UA"}
+AFRICA = {"AO", "BF", "BI", "BJ", "BW", "CD", "CF", "CG", "CI", "CM", "CV", "DJ", "DZ", "EG", "EH",
+          "ER", "ET", "GA", "GH", "GM", "GN", "GQ", "GW", "KE", "KM", "LR", "LS", "LY", "MA", "MG",
+          "ML", "MR", "MU", "MW", "MZ", "NA", "NE", "NG", "RW", "SC", "SD", "SL", "SN", "SO", "SS",
+          "ST", "SZ", "TD", "TG", "TN", "TZ", "UG", "ZA", "ZM", "ZW"}  # fmt: skip
 
 
 def distrust_by_country(core, gh_economy_quarter):
@@ -509,10 +579,28 @@ def test_q8_titles_state_the_computed_values(figures, core, gh_economy_quarter):
     title_b = plain(figures["fig-q8b"].layout.title.text)
     minus = f"{rho:.2f}".replace("-", "−")  # the typographic minus, as in the reading
     assert title_b == (
-        f"Faster-growing developer bases distrust AI less: rank correlation {minus} "
+        f"Faster-growing developer bases tend to distrust AI less: rank correlation {minus} "
         f"across {len(t)} countries"
     )
     assert numbers(title_b) == ["-0.51", "49"] and rho < -0.4 and "−0.51" in title_b
+
+
+def test_q8_reading_says_where_the_pattern_is_thin(notebook, core, gh_economy_quarter):
+    t = distrust_by_country(core, gh_economy_quarter)
+    cells = tagged(notebook)
+    # "not stable": with a higher minimum of answers per country the link nearly disappears
+    stricter = {m: t[t["n"] >= m] for m in (150, 200, 300)}
+    rhos = {m: s["share"].rank().corr(s["growth"].rank()) for m, s in stricter.items()}
+    assert abs(rhos[200]) < 0.1 and "not stable" in cells["text-q8b"].source
+    # "on average": north and west against east and south of Europe, as in the reading
+    by_area = [t["share"].reindex(sorted(area)).dropna() for area in (NORTH_WEST, EAST_SOUTH)]
+    assert by_area[0].mean() > by_area[1].mean() and by_area[1].max() > by_area[0].min()
+    text = cells["text-q8a"].source
+    assert "On average, it is higher in the north and west" in text
+    # "Africa" rests on four countries, and South Africa is in the middle
+    assert set(t.index) & AFRICA == {"EG", "KE", "NG", "ZA"}
+    rank = t["share"].rank(ascending=False)["ZA"] / len(t)
+    assert 0.4 < rank < 0.6 and "South Africa" in text
 
 
 def test_q8_map_and_scatter_show_every_country_with_100_answers(figures, core, gh_economy_quarter):
@@ -534,6 +622,16 @@ def test_q8_map_leaves_countries_without_data_white(figures):
     # white, so that the lightest blue (Nigeria, Kenya) stands apart from "no data"
     assert geo.landcolor == "white" and geo.showcountries and geo.countrycolor == LIGHT_GREY
     assert "other countries in white" in " ".join(figure_texts(fig))
+    # Antarctica, south of 60° S, has no data and only takes room
+    assert geo.lataxis.range is not None and geo.lataxis.range[0] >= -60
+
+
+def test_scatter_points_in_grey_are_see_through(figures):
+    # a cluster of grey points shows every point
+    for tag in ("fig-q6", "fig-q8b", "fig-q9"):
+        grey = next(tr for tr in figures[tag].data if tr.name == "other")
+        opacity = 1 if grey.marker.opacity is None else grey.marker.opacity
+        assert grey.marker.color == GREY and opacity < 1, tag
 
 
 def language_table(survey_2026_multi, gh_language_world):
@@ -593,6 +691,25 @@ def test_q9_reading_calls_the_link_weak(notebook):
     assert "could also appear by chance" in text
 
 
+def test_q9_says_only_what_the_survey_asked(notebook):
+    # the survey asks which languages were used with AI tools, not how much one leans on AI
+    cells = {c.get("id"): c.source for c in notebook.cells}
+    for cell in ("intro", "q9", "text-q9", "conclusion"):
+        assert "lean on" not in cells[cell], cell
+    assert "listing it in more countries" in cells["text-q9"]
+
+
+def test_zig_was_listed_in_more_countries(raw_root):
+    # the Q9 caveat: part of the growth of a small language is GitHub listing it in more
+    # countries (the processed table holds world sums only)
+    languages = pd.read_csv(
+        raw_root / "ig/languages.csv", keep_default_na=False, dtype={"iso2_code": str}
+    )
+    zig = languages[(languages["language"] == "Zig") & (languages["iso2_code"] != "EU")]
+    listed = zig.groupby(["year", "quarter"]).size()
+    assert listed[2026, 2] > 2 * listed[2022, 4]
+
+
 TOPICS = ["chatgpt", "llm", "ai-agents", "mcp", "claude-code"]
 
 
@@ -630,6 +747,18 @@ def test_q10_reading_holds(gh_topic_world, gh_economy_quarter):
     peak = t["chatgpt"].max() / pushes[t["chatgpt"].idxmax()]
     ratios = t.loc["2026Q2", ["ai-agents", "mcp", "claude-code"]] / pushes["2026Q2"] / peak
     assert 2 < ratios.min() and ratios.max() < 3
+
+
+def test_q10_does_not_call_chatgpt_the_first_ai_topic(notebook, gh_topic_world):
+    # GitHub listed `ai` and `machine-learning` long before, and `llm` came with `chatgpt`
+    first = {topic: (t := topic_table(gh_topic_world)[topic])[t > 0].index[0] for topic in TOPICS}
+    assert first["chatgpt"] == first["llm"] == "2023Q1" == min(first.values())
+    assert gh_topic_world.loc[gh_topic_world["topic"] == "ai", "period"].min() < "2023Q1"
+    cells = {c.get("id"): c.source for c in notebook.cells}
+    for cell in ("text-q10", "fig-q10"):
+        assert "first AI topic" not in cells[cell], cell
+    # the chart starts a year before any of the five topics is listed
+    assert "a year before any of these topics is listed" in cells["fig-q10"]
 
 
 def test_q10_plots_every_topic_in_every_quarter(figures, gh_topic_world):
@@ -671,6 +800,84 @@ def test_every_figure_follows_the_house_style(figures):
         else:
             assert lay.xaxis.showgrid is False and lay.yaxis.showgrid is False, tag
         assert colours_used(fig) <= ALLOWED_COLOURS, tag
+
+
+def title_baseline(fig) -> float:
+    """Pixels from the top of the figure to the title's baseline. Plotly puts the baseline of
+    an unplaced title in the middle of the top margin; a placed one sits at its y."""
+    title, layout = fig.layout.title, fig.layout
+    if title.y is None:
+        return layout.margin.t / 2
+    assert title.yanchor == "bottom" and title.yref in (None, "container")
+    return (1 - title.y) * layout.height
+
+
+def test_every_title_sits_at_the_same_height(figures):
+    # a taller top margin, for column labels or names above the bars, would open a blank band
+    # above the title
+    heights = {tag: round(title_baseline(fig), 6) for tag, fig in figures.items()}
+    assert set(heights.values()) == {35}, heights
+
+
+def line_labels(fig) -> list[tuple[str, bool]]:
+    """Every label at a point of the chart that starts with the name of a line, and whether
+    that line passes through the point."""
+
+    def same(a, b) -> bool:
+        if isinstance(a, str) or isinstance(b, str):
+            return pd.Timestamp(str(a)) == pd.Timestamp(str(b))
+        return a == pytest.approx(b)
+
+    lines = {tr.name: tr for tr in fig.data if "lines" in (getattr(tr, "mode", None) or "")}
+    found = []
+    for a in fig.layout.annotations:
+        if a.xref not in (None, "x") or a.yref not in (None, "y"):
+            continue
+        text = plain(a.text or "").replace("–", "-")
+        names = [name for name in lines if text == name or text.startswith(name + " ")]
+        if names:
+            line = lines[max(names, key=len)]
+            on_line = any(
+                same(x, a.x) and same(y, a.y) for x, y in zip(line.x, line.y, strict=True)
+            )
+            found.append((plain(a.text), on_line))
+    return found
+
+
+def test_a_line_label_on_another_line_is_found():
+    fig = px.line(x=[1, 2, 1, 2], y=[1, 2, 3, 4], color=["a-b", "a-b", "c", "c"])
+    fig.add_annotation(x=2, y=2, text="a–b  20%")
+    fig.add_annotation(x=2, y=2, text="c")  # the name of one line on the other
+    fig.add_annotation(x=1, y=4, text="Both lines")
+    assert line_labels(fig) == [("a–b  20%", True), ("c", False)]
+
+
+def test_line_labels_sit_on_their_own_lines(figures):
+    labelled = {tag: line_labels(fig) for tag, fig in figures.items()}
+    for tag, labels in labelled.items():
+        assert [text for text, on_line in labels if not on_line] == [], tag
+    for tag in ("fig-q1", "fig-q2", "fig-q10"):
+        assert labelled[tag], tag  # these charts name their lines
+
+
+def hover_axis_words(fig) -> list[tuple[str, str]]:
+    """The first word of each "Label: ...%{x}" (or y) in a hover template, with the title of
+    that axis, both in lower case."""
+    pairs = []
+    for trace in fig.data:
+        template = plain(trace.hovertemplate or "")
+        for label, axis in re.findall(r"([A-Z][\w ]*): [^%:]*%\{([xy])[:}]", template):
+            title = plain(fig.layout[f"{axis}axis"].title.text or "")
+            pairs.append((label.split()[0].lower(), title.lower()))
+    return pairs
+
+
+def test_hover_labels_name_their_own_axis(figures):
+    pairs = {tag: hover_axis_words(fig) for tag, fig in figures.items()}
+    for tag, words in pairs.items():
+        assert [(w, t) for w, t in words if not re.search(rf"\b{w}", t)] == [], tag
+    for tag in ("fig-q6", "fig-q8b", "fig-q9"):
+        assert len(set(pairs[tag])) == 2, tag  # both axes named on hover, on every trace
 
 
 def test_a_label_away_from_its_value_is_found():

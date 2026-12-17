@@ -271,6 +271,7 @@ MULTI_2026: dict[str, str] = {
     "LanguagesUsedAI": "languages_ai",
     "AIWorkNext": "verify_steps",
     "AICodeAgentHaveWorkedWith": "agents_used",
+    "AICodeAgentWantToUseNext6Months": "agents_want",
     "AICodeAgentAdmired": "agents_admired",
 }
 

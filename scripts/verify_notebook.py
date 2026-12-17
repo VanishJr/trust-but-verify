@@ -7,7 +7,8 @@ package, so a bug there cannot hide itself.
 Rules:
 - A markdown or raw cell's numbers must equal the numbers registered under its tag, in the
   same order (no tag, or no entry: it must contain none). A raw cell is not run, but the HTML
-  report shows it.
+  report shows it. Prose holds no HTML: the report would render it, and a form field or a
+  comment could show or hide a number.
 - The `setup` cell's printed numbers must equal its entry, in the same order.
 - A `fig-*` cell's numbers (title, annotations, trace labels, heatmap cells, axis titles,
   colour bar title, hover text) must equal its entry, in any order. The entry lists the
@@ -16,10 +17,12 @@ Rules:
 - A code comment contains no numbers except labels (years, question numbers, ranges, and the
   "Step 1" / "Step 2" headings of a figure cell): comments show in the notebook and the report.
 - A number keeps its sign: a `-` or `−` directly before it, at the start or after a space,
-  `(`, `[` or `=`, is part of it and shown as `-`.
+  `(`, `[` or `=`, is part of it and shown as `-`. An `x` directly before a number, outside a
+  word, is a times sign ("x9.9"), so the number is read.
 - An `eda-*` cell's displayed table must equal its entry, cell by cell, as text.
 - A code cell shows only what a rule above reads: `setup` one printed line, `eda-*` one table,
-  `fig-*` one figure, any other code cell nothing.
+  `fig-*` one figure, any other code cell nothing. A figure output holds the figure and its PNG
+  only, a table output its HTML and plain text: a static viewer could show any other copy.
 - Every registered tag must exist in the notebook.
 
 Usage: `make verify` (after `make notebook`).
@@ -55,12 +58,14 @@ CONSTANTS = [
     r"100% stacked",  # a chart type
     r"ISO-3(?!\d)",  # Plotly's name for three-letter country codes
 ]
+# An HTML tag; a "<" before a digit or a space is text ("<5%", "a < b").
+_TAG = r"<[A-Za-z/!][^<>]*>"
 _REMOVED_FIRST = [
     r"```.*?```",  # fenced code
     r"`[^`]*`",  # code spans
     r"\]\([^)]*\)",  # link targets
     r"https?://\S+",  # bare URLs
-    r"<[^>]*>",  # HTML tags
+    _TAG,  # HTML tags
     r"%\{[^}]*\}",  # Plotly template placeholders, filled from the data on hover
 ]
 # A sign belongs to the number when nothing but the start, a space, "(", "[" or "=" is
@@ -68,11 +73,16 @@ _REMOVED_FIRST = [
 _NUMBER = re.compile(r"(?:(?<![^\s(\[=])[-−])?(?<![\w.#])\d+(?:,\d{3})*(?:\.\d+)?%?")
 
 
+# An "x" used as a times sign: before a digit, not inside a word ("x9.9", not "0x1F").
+_TIMES_X = re.compile(r"(?<![\w.])[xX](?=\d)")
+
+
 def numbers(text: str) -> list[str]:
     """The data numbers in a text, in order; a minus sign is written `-`."""
     text = html.unescape(text)  # "&#53;&#48;%" shows as "50%"
     for pattern in [*_REMOVED_FIRST, *CONSTANTS]:
         text = re.sub(pattern, " ", text, flags=re.DOTALL)
+    text = _TIMES_X.sub("×", text)
     return [number.replace("−", "-") for number in _NUMBER.findall(text)]
 
 
@@ -98,6 +108,11 @@ def _compare(name: str, found: list[str], want: list[str], ordered: bool = False
 
 # What each kind of code cell may show; any other output is read by no check.
 _SHOWS = {"setup": "stream", "eda-": "table", "fig-": "figure"}
+# The formats a figure or table output may hold, and how to name them in a problem.
+_FORMATS = {
+    "figure": ({PLOTLY_MIME, "image/png"}, "the figure and its PNG"),
+    "table": ({"text/html", "text/plain"}, "the table"),
+}
 
 
 def _kind(output: nbformat.NotebookNode) -> str:
@@ -122,6 +137,22 @@ def _unread_output(name: str, tag: str | None, cell: nbformat.NotebookNode) -> l
         f"{name}: shows output that no check reads ({', '.join(unread)}); "
         "tag it setup, eda-* or fig-*, or remove the output"
     ]
+
+
+def _unchecked_copies(name: str, cell: nbformat.NotebookNode) -> list[str]:
+    """A problem when a figure or table output also holds a format that no check reads."""
+    problems = []
+    for output in cell.get("outputs", []):
+        allowed, keep = _FORMATS.get(_kind(output), (None, ""))
+        extra = sorted(set(output.get("data", {})) - allowed) if allowed else []
+        if extra:
+            problems.append(f"{name}: output holds unchecked copies {extra}; keep {keep} only")
+    return problems
+
+
+def _html_in_prose(name: str, source: str) -> list[str]:
+    tags = re.findall(_TAG, source)
+    return [f"{name}: HTML in prose {tags}; write it in markdown"] if tags else []
 
 
 # The headings of a figure cell's two steps ("# Step 1: Plotly Express base chart"), labels.
@@ -185,7 +216,10 @@ def _review(nb: nbformat.NotebookNode, expected: Expected) -> tuple[list[str], d
         prose = cell.cell_type in ("markdown", "raw")
         if cell.cell_type == "code":
             problems += _unread_output(name, tag, cell)
+            problems += _unchecked_copies(name, cell)
             problems += _numbers_in_comments(name, cell.source)
+        if prose:
+            problems += _html_in_prose(name, cell.source)
 
         if prose or (tag or "").startswith("fig-") or tag == "setup":
             if isinstance(want, pd.DataFrame):
@@ -735,10 +769,13 @@ AGENT_HORIZON_MONTHS = 6
 
 def _q6_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
     """Q6: per coding agent, users / everyone who answered the used column, and admired
-    mentions / user mentions; agents with at least MIN_N users."""
+    mentions / user mentions; agents with at least MIN_N users. Also the share of those who
+    answered the used column and left the want-to-use column empty."""
     core, multi = data["survey_core"], data["survey_2026_multi"]
     used = multi[multi["question"] == "agents_used"]
     admired = multi[multi["question"] == "agents_admired"]
+    answered_used = set(used["response_id"])
+    answered_want = set(multi.loc[multi["question"] == "agents_want", "response_id"])
     n = used["option"].astype(str).value_counts()
     kept = admired["option"].astype(str).value_counts().reindex(n.index, fill_value=0) / n
     share = n / used["response_id"].nunique()
@@ -760,6 +797,7 @@ def _q6_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
         "hidden": len(n) - len(shown),
         "smallest n": int(n[shown].min()),
         "non-users": len(non_users),
+        "want left empty": len(answered_used - answered_want) / len(answered_used),
     }
 
 
@@ -789,8 +827,10 @@ def _q6(data: dict[str, pd.DataFrame]) -> Expected:
             _whole(v["other kept 2"]),
             _whole(v["other used 1"]),
             _whole(v["other used 2"]),
-            # caveats: the question's horizon, non-users in the base, agents left out
+            # caveats: the question's horizon, users who left it empty, non-users in the base,
+            # agents left out
             str(AGENT_HORIZON_MONTHS),
+            _whole(v["want left empty"]),
             f"{v['non-users']:,}",
             str(MIN_N),
             str(v["hidden"]),
@@ -814,14 +854,15 @@ TASKS = [
 def _q7_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
     """Q7: per task, "Useful" or "Very useful" among everyone who answered the usefulness item
     ("Not applicable" kept), and "Somewhat" or "Greatly decreased" among everyone who answered
-    the satisfaction item."""
+    the satisfaction item; and "Somewhat" or "Greatly improved" the same way."""
     wide = data["survey_2026"]
-    useful, less, n = {}, {}, {}
+    useful, less, more, n = {}, {}, {}, {}
     for task in TASKS:
         impact = wide[f"impact_{task}"].dropna().astype(str)
         satisfaction = wide[f"sat_{task}"].dropna().astype(str)
         useful[task] = impact.isin(["Useful", "Very useful"]).mean()
         less[task] = satisfaction.isin(["Somewhat decreased", "Greatly decreased"]).mean()
+        more[task] = satisfaction.isin(["Somewhat improved", "Greatly improved"]).mean()
         n[task] = min(len(impact), len(satisfaction))
     shown = [task for task in TASKS if n[task] >= MIN_N]
     by_use = sorted(shown, key=useful.get, reverse=True)
@@ -831,6 +872,7 @@ def _q7_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
         **{f"less {task}": less[task] for task in shown},
         "top useful": useful[top],
         "top less": less[top],
+        "top more": more[top],
         "second useful": useful[second],
         "third useful": useful[third],
         "second less": less[second],
@@ -862,12 +904,17 @@ def _q7(data: dict[str, pd.DataFrame]) -> Expected:
             _whole(v["third less"]),
             _whole(v["last useful"]),
             _whole(v["last less"]),
+            # caveat: the other side of the satisfaction question for the top task
+            _whole(v["top more"]),
         ],
     }
 
 
-# Countries named next to the top five in the Q8 map reading.
+# Countries named next to the top five in the Q8 map reading, and the one named in the middle.
 CLOSE_TO_THE_TOP = ["US", "CA", "AU"]
+IN_THE_MIDDLE = "ZA"
+# Stricter minimums of answers per country, quoted in the Q8 caveat on the rank correlation.
+STRICTER_MINIMUMS = [150, 200, 300]
 GROWTH_START = "2022Q4"
 
 
@@ -882,10 +929,17 @@ def _q8_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
     by_country = last.groupby("iso2")["distrust"].agg(
         n="count", share=lambda s: s.astype(bool).mean()
     )
+    developers = economy.pivot_table(index="iso2", columns="period", values="developers")
+    growth_all = developers[f"{year}Q2"] / developers[GROWTH_START]
+    stricter = {}
+    for minimum in STRICTER_MINIMUMS:
+        kept = by_country[by_country["n"] >= minimum]
+        stricter[f"rho with at least {minimum}"] = (
+            kept["share"].rank().corr(growth_all.reindex(kept.index).rank())
+        )
     by_country = by_country[by_country["n"] >= MIN_N]
     share = by_country["share"]
-    developers = economy.pivot_table(index="iso2", columns="period", values="developers")
-    growth = (developers[f"{year}Q2"] / developers[GROWTH_START]).reindex(share.index)
+    growth = growth_all.reindex(share.index)
     close = share[CLOSE_TO_THE_TOP]
     return {
         "highest": share.max(),
@@ -897,6 +951,8 @@ def _q8_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
         "rho": share.rank().corr(growth.rank()),
         "slowest growth": growth.min(),
         "fastest growth": growth.max(),
+        "in the middle": share[IN_THE_MIDDLE],
+        **stricter,
     }
 
 
@@ -914,6 +970,7 @@ def _q8(data: dict[str, pd.DataFrame]) -> Expected:
             str(MIN_N),
             _whole(v["close to the top, low"]),
             _whole(v["close to the top, high"]),
+            _whole(v["in the middle"]),
         ],
         # title: rank correlation and countries; footnote: countries, rule, smallest group
         "fig-q8b": [rho, countries, countries, str(MIN_N), smallest],
@@ -923,6 +980,10 @@ def _q8(data: dict[str, pd.DataFrame]) -> Expected:
             f"{v['slowest growth']:.1f}",
             f"{v['fastest growth']:.1f}",
             str(MIN_N),
+            # caveat: the rank correlation with stricter minimums of answers per country
+            *(str(minimum) for minimum in STRICTER_MINIMUMS),
+            str(MIN_N),
+            *(f"{v[f'rho with at least {minimum}']:.2f}" for minimum in STRICTER_MINIMUMS),
         ],
     }
 
@@ -938,9 +999,9 @@ def _languages() -> dict[str, str | None]:
 
 def _q9_values(data: dict[str, pd.DataFrame]) -> dict[str, float | int | str]:
     """Q9: per language, among respondents who worked with it, the share who also listed it as
-    used with AI (definition A'); languages with at least MIN_N_LANGUAGE users and a GitHub
-    counterpart; world pushers 2022 Q4 to the latest quarter; Spearman as the correlation of
-    ranks."""
+    used with AI (an empty AI answer counts as not with AI); languages with at least
+    MIN_N_LANGUAGE users and a GitHub counterpart; world pushers 2022 Q4 to the latest quarter;
+    Spearman as the correlation of ranks."""
     multi, world = data["survey_2026_multi"], data["gh_language_world"]
     worked = multi[multi["question"] == "languages_worked"].astype({"option": str})
     ai = multi[multi["question"] == "languages_ai"].astype({"option": str})

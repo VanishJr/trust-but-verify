@@ -30,7 +30,7 @@ make data
 |---|---|---|
 | `survey_core.parquet` | 234,715 | Survey respondent, 2023–2026: age band, years coding and experience band, role, country and ISO code, current AI user, attitude to AI, trust in the accuracy of AI output |
 | `survey_2026.parquet` | 30,903 | 2026 respondent: trust in AI output (new scale), reasons for avoiding AI, usefulness and change in job satisfaction for seven tasks; original answer labels |
-| `survey_2026_multi.parquet` | 219,986 | 2026 respondent × multi-select question × chosen option: languages worked with, languages used with AI, steps before using AI output, coding agents used and admired |
+| `survey_2026_multi.parquet` | 242,998 | 2026 respondent × multi-select question × chosen option: languages worked with, languages used with AI, steps before using AI output, coding agents used, wanted for the next six months and admired |
 | `gh_economy_quarter.parquet` | 5,862 | Economy × quarter, 2020 Q1 – 2026 Q2: developer accounts and git pushes |
 | `gh_language_world.parquet` | 8,326 | Language × quarter: pushers summed across economies |
 | `gh_topic_world.parquet` | 25,161 | Repository topic × quarter: pushers summed across economies |

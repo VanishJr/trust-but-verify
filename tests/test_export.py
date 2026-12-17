@@ -1,13 +1,15 @@
 """Tests for the static export of the notebook's figures (PNG, 1920x1080, for the deck)."""
 
+import base64
 import json
 
 import nbformat
 import plotly.express as px
+import plotly.io as pio
 import pytest
 
 from export_figures import FIGURES, MANIFEST, export, figure_hash, file_hash, png_size
-from notebook_io import NOTEBOOK, PLOTLY_MIME, load, tagged
+from notebook_io import NOTEBOOK, PLOTLY_MIME, figure, load, tagged
 
 
 def notebook_file(tmp_path, **figs):
@@ -65,6 +67,15 @@ def test_committed_pngs_match_the_notebook_figures(notebook):
     )
     assert sorted(p.name for p in FIGURES.glob("*.png")) == names
     assert all(png_size(FIGURES / name) == (1920, 1080) for name in names)
+
+
+@pytest.mark.chrome
+def test_the_notebook_png_of_each_figure_is_a_fresh_render(chrome):
+    # static viewers (GitHub, an editor) show this copy instead of the checked figure
+    for tag, cell in tagged(load(NOTEBOOK)).items():
+        if tag.startswith("fig-"):
+            (png,) = [o.data["image/png"] for o in cell.outputs if "image/png" in o.get("data", {})]
+            assert base64.b64decode(png) == pio.to_image(figure(cell), format="png"), tag
 
 
 @pytest.mark.chrome
