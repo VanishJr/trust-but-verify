@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pandas as pd
 import pyarrow.parquet as pq
+import pytest
 from groups import EMPTY, MID, RENAMED, SMALL, SMALL_COUNTRY
 from streamlit.proto.Metric_pb2 import Metric
 from streamlit.testing.v1 import AppTest
@@ -18,19 +19,48 @@ from utils import (
     FILTERS,
     PROCESSED,
     YOUR_GROUP,
+    answers,
+    by_band,
+    by_country,
     delta,
     filter_options,
     group_ids,
     group_label,
     in_group,
+    latest_year,
     pct,
     pts,
+    quarter_label,
+    sentence,
     series_colours,
+    side_by_side,
     tone,
+    topic_trend,
+    trend,
+    why_missing,
 )
+from verify_notebook import _q1_values, _q2_values, _q3_values, _q8_values, _q10_values
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
+
+
+@pytest.fixture(scope="session")
+def data(core, survey_2026, survey_2026_multi, gh_economy_quarter, gh_topic_world):
+    """The tables of load_data(), from the conftest fixtures."""
+    return {
+        "survey_core": core,
+        "survey_2026": survey_2026,
+        "survey_2026_multi": survey_2026_multi,
+        "gh_economy_quarter": gh_economy_quarter,
+        "gh_topic_world": gh_topic_world,
+    }
+
+
+@pytest.fixture(scope="session")
+def nb_data(data, gh_language_world):
+    """The tables keyed as the notebook checker expects them."""
+    return {**data, "gh_language_world": gh_language_world}
 
 
 def test_filter_options(core):
@@ -102,6 +132,16 @@ def test_formatting():
     assert [tone(value, "up") for value in MISSING] == ["off"] * len(MISSING)
 
 
+def test_pct_rounds_half_up():
+    # as Plotly's ".0%" labels, so a card and a chart show the same whole percent
+    assert pct(0.785) == "79%" and pct(0.625) == "63%" and pct(0.834) == "83%"
+
+
+def test_sentence():
+    assert sentence("aged 65+; France") == "Aged 65+; France" and sentence("") == ""
+    assert sentence("0-4 years of coding") == "0-4 years of coding"
+
+
 def show_card(change, versus, worse):
     import streamlit as st
 
@@ -149,11 +189,16 @@ def test_theme_colours_match_palette():
     assert (theme["blueColor"], theme["orangeColor"], theme["grayColor"]) == (BLUE, ORANGE, GREY)
 
 
-# Names of the processed tables and their columns: some hold digits but are never shown as text
+# Names of the processed tables, the mapping files and their columns: some hold digits but are
+# never shown as text
 DATA_NAMES = {
     name
     for path in PROCESSED.glob("*.parquet")
     for name in (path.stem, *pq.read_schema(path).names)
+} | {
+    name
+    for path in (ROOT / "src" / "trust_but_verify" / "mapping_data").glob("*.csv")
+    for name in pd.read_csv(path, nrows=0).columns
 }
 # Plotly settings whose values hold digits but are not numbers on screen
 PLOTLY_SETTINGS = {
@@ -294,3 +339,133 @@ def test_number_check_catches_typed_numbers(tmp_path, monkeypatch):
 
 def test_app_code_types_no_numbers():
     assert typed_numbers() == []
+
+
+# --- Monitor ------------------------------------------------------------------
+
+
+def test_trend_matches_plain_pandas(core):
+    d = core[core["exp_band"] == "0-4"]
+    want = d[d["ai_user"].notna()].groupby("year")["ai_user"].mean().astype(float)
+    got = trend(core, "use", MID).set_index("year")["share"]
+    pd.testing.assert_series_equal(got, want, check_names=False, check_index_type=False)
+    users = d[d["ai_user"].fillna(False).astype(bool)]
+    want = users[users["distrust"].notna()].groupby("year")["distrust"].mean().astype(float)
+    got = trend(core, "distrust", MID).set_index("year")["share"]
+    pd.testing.assert_series_equal(got, want, check_names=False, check_index_type=False)
+
+
+def test_trend_equals_notebook(core):
+    def last(measure, group, year):
+        return trend(core, measure, group).set_index("year").loc[year, "share"]
+
+    assert last("use", MID, 2026) == pytest.approx(_q1_values(core)["novices last"])
+    q2 = _q2_values(core)
+    assert last("favourable", {"age_band": "18-24"}, 2026) == pytest.approx(q2["youngest last"])
+    assert last("favourable", {}, 2026) == pytest.approx(q2["all users last"])
+    assert last("distrust", MID, 2025) == pytest.approx(_q3_values(core)["dot 0-4 2025"])
+
+
+def test_trend_drops_small_years(core):
+    assert trend(core, "use", SMALL).empty and trend(core, "use", EMPTY).empty
+    assert trend(core, "use", RENAMED)["year"].tolist() == [2025, 2026]
+
+
+def test_answers(core):
+    latest = core[core["year"] == 2026]
+    indonesia = latest[latest["country"] == "Indonesia"]
+    assert answers(core, "use", SMALL_COUNTRY, 2026) == indonesia["ai_user"].notna().sum()
+    users = indonesia[indonesia["ai_user"].fillna(False).astype(bool)]
+    assert answers(core, "favourable", SMALL_COUNTRY, 2026) == users["favourable"].notna().sum()
+    assert answers(core, "use", EMPTY, 2026) == 0
+
+
+def test_latest_year(core):
+    assert [latest_year(core, m) for m in ("use", "favourable", "distrust")] == [2026, 2026, 2025]
+
+
+def test_by_band(core):
+    q3 = _q3_values(core)
+    everyone = by_band(core, "distrust", "exp_band", {}).set_index("band")
+    bands = ["0-4", "5-9", "10-19", "20+"]
+    assert everyone["share"].to_dict() == pytest.approx({b: q3[f"dot {b} 2025"] for b in bands})
+    assert everyone.index.tolist() == bands and everyone["in_group"].all()
+    group = {"exp_band": "0-4", "country": "Germany"}
+    mine = by_band(core, "distrust", "exp_band", group).set_index("band")
+    assert mine["in_group"].to_dict() == {"0-4": True, "5-9": False, "10-19": False, "20+": False}
+    users = core[core["ai_user"].fillna(False).astype(bool)]
+    german = users[(users["year"] == 2025) & (users["country"] == "Germany")]
+    want = german.dropna(subset=["distrust"]).groupby("exp_band", observed=True)["distrust"].mean()
+    assert mine["share"].to_dict() == pytest.approx(want.astype(float).to_dict())
+
+
+def test_by_band_drops_small_bands(core):
+    # 65+ and 0-4 years of coding: the 0-4 band has under 100 answers, the others are shown
+    small = by_band(core, "use", "exp_band", SMALL)
+    assert "0-4" not in small["band"].tolist() and not small["in_group"].any()
+    assert by_band(core, "use", "exp_band", EMPTY).empty
+
+
+def test_by_country(core, nb_data):
+    q8 = _q8_values(nb_data)
+    everyone = by_country(core, "distrust", {})
+    assert len(everyone) == q8["countries"] and everyone["n"].min() == q8["smallest n"]
+    assert everyone["share"].max() == pytest.approx(q8["highest"])
+    assert everyone["share"].min() == pytest.approx(q8["lowest"])
+    assert (everyone["iso3"].str.len() == 3).all() and not everyone["chosen"].any()
+    germany = by_country(core, "distrust", {"country": "Germany"})
+    assert len(germany) == len(everyone)
+    assert germany.loc[germany["chosen"], "country"].tolist() == ["Germany"]
+    # the other filters still apply
+    novices = by_country(core, "distrust", MID)
+    assert 0 < len(novices) < len(everyone) and (novices["n"] >= MIN_GROUP).all()
+
+
+def test_topic_trend(data, nb_data):
+    q10 = _q10_values(nb_data)
+    args = (data["gh_topic_world"], data["gh_economy_quarter"], ["chatgpt", "claude-code"])
+    counts = topic_trend(*args, per_million=False)
+    periods = sorted(data["gh_topic_world"]["period"].unique())
+    assert counts.groupby("topic").size().eq(len(periods)).all()
+    assert counts["topic"].unique().tolist() == ["chatgpt", "claude-code"]
+    assert counts["quarter"].iloc[0] == pd.Timestamp(periods[0][:4])
+    last = counts[counts["period"] == periods[-1]].set_index("topic")["value"]
+    assert last["claude-code"] == q10["claude-code last"]
+    assert counts.loc[counts["topic"] == "chatgpt", "value"].max() == q10["chatgpt peak"]
+    # an unlisted quarter counts as 0
+    assert counts.loc[counts["topic"] == "claude-code", "value"].iloc[0] == 0
+    rates = topic_trend(*args, per_million=True).set_index(["topic", "period"])["value"]
+    pushes = data["gh_economy_quarter"].groupby("period")["git_pushes"].sum()
+    peak = counts.loc[counts["topic"] == "chatgpt"].set_index("period")["value"].idxmax()
+    want = q10["chatgpt peak"] / pushes[peak] * 1e6
+    assert rates["chatgpt", peak] == pytest.approx(want)
+
+
+def test_side_by_side(core):
+    mine, everyone = trend(core, "use", MID), trend(core, "use", {})
+    both = side_by_side(mine, everyone, MID)
+    assert both.groupby("series").size().to_dict() == {
+        ALL_DEVELOPERS: len(everyone),
+        YOUR_GROUP: len(mine),
+    }
+    assert side_by_side(everyone, everyone, {})["series"].unique().tolist() == [ALL_DEVELOPERS]
+
+
+def test_quarter_label():
+    assert quarter_label("2026Q2") == "2026 Q2"
+
+
+def test_why_missing(core):
+    # a role name the survey did not use that year, against a group that is just small
+    assert why_missing(core, "use", RENAMED, [2023, 2024]) == (
+        "the survey did not use the role name “AI/ML engineer” in 2023, 2024"
+    )
+    counts = ", ".join(f"{answers(core, 'use', SMALL, y):,} in {y}" for y in (2025, 2026))
+    assert why_missing(core, "use", SMALL, [2025, 2026]) == (
+        f"fewer than {MIN_GROUP} answers ({counts})"
+    )
+    mixed = {**SMALL, "role": "AI/ML engineer"}
+    assert why_missing(core, "use", mixed, [2024, 2025]) == (
+        "the survey did not use the role name “AI/ML engineer” in 2024; "
+        f"fewer than {MIN_GROUP} answers ({answers(core, 'use', mixed, 2025):,} in 2025)"
+    )

@@ -12,7 +12,8 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from trust_but_verify.metrics import MIN_GROUP
+from trust_but_verify.mappings import load_iso3
+from trust_but_verify.metrics import MIN_GROUP, use_share, user_trend
 from trust_but_verify.palette import BLUE, GREY
 
 PROCESSED = Path(__file__).resolve().parent.parent / "data" / "processed"
@@ -88,8 +89,7 @@ def sidebar_filters(core: pd.DataFrame) -> Group:
     st.session_state["group"] = group
     year = core["year"].max()
     n = int(in_group(core[core["year"] == year], group).sum())
-    label = group_label(group)
-    st.sidebar.caption(f"{label[:1].upper()}{label[1:]}. Respondents in {year}: {n:,}")
+    st.sidebar.caption(f"{sentence(group_label(group))}. Respondents in {year}: {n:,}")
     return group
 
 
@@ -121,6 +121,11 @@ def group_label(group: Group) -> str:
     return "; ".join(words[key].format(group[key]) for key in FILTERS if key in group)
 
 
+def sentence(text: str) -> str:
+    """`text` with a capital first letter, to start a sentence ("aged 65+" -> "Aged 65+")."""
+    return text[:1].upper() + text[1:]
+
+
 def series_colours(group: Group) -> dict[str, str]:
     """Your group in blue and all developers in grey; with no filter, everyone in blue."""
     if not group:
@@ -145,7 +150,8 @@ def number(value: Any) -> float | None:
 def pct(share: Any) -> str:
     """A share as a whole percent; a dash when there is no value."""
     value = number(share)
-    return "—" if value is None else f"{round(value * 100)}%"
+    # half up, as Plotly's ".0%" labels, so a card and a chart show the same whole percent
+    return "—" if value is None else f"{math.floor(value * 100 + 0.5)}%"
 
 
 def points(change: Any) -> float | None:
@@ -183,3 +189,131 @@ def delta(change: Any, versus: str, worse: Literal["up", "down"]) -> dict[str, A
         "delta_color": colour,
         "delta_arrow": "off" if colour == "off" else "auto",
     }
+
+
+# --- Monitor: use, favourable and distrust ----------------------------------
+# Bases as in the notebook: use among everyone who answered the AI-use question; favourable
+# and distrust among current AI users who answered those questions.
+
+MEASURES = {"Use AI": "use", "Favourable": "favourable", "Distrust": "distrust"}
+MEASURE_TITLES = {
+    "use": "Share who use AI tools",
+    "favourable": "Share of AI users favourable toward using AI tools",
+    "distrust": "Share of AI users who distrust AI output",
+}
+# the direction of a change that needs attention
+WORSE: dict[str, Literal["up", "down"]] = {"use": "down", "favourable": "down", "distrust": "up"}
+ISO3 = load_iso3()
+
+
+def _shares(core: pd.DataFrame, measure: str, by: list[str], min_n: int) -> pd.DataFrame:
+    """The measure by year (and `by`) on its notebook base: columns year, *by, n, share."""
+    if measure == "use":
+        return use_share(core, by, min_n)
+    return user_trend(core, measure, by, min_n)
+
+
+def trend(core: pd.DataFrame, measure: str, group: Group) -> pd.DataFrame:
+    """The group's measure by year (columns year, n, share), years with at least MIN_GROUP
+    answers only."""
+    return _shares(core[in_group(core, group)], measure, [], MIN_GROUP)
+
+
+def answers(core: pd.DataFrame, measure: str, group: Group, year: int) -> int:
+    """How many in the group answered the measure's question in `year` (for the warnings)."""
+    counts = _shares(core[in_group(core, group)], measure, [], 0).set_index("year")["n"]
+    return int(counts.get(year, 0))
+
+
+def role_missing(core: pd.DataFrame, group: Group, year: int) -> bool:
+    """True when the group's role name was not used in the `year` survey (roles were renamed
+    over the years; the role list holds the last year's names)."""
+    role = group.get("role")
+    return role is not None and not core.loc[core["year"] == year, "role"].eq(role).any()
+
+
+def why_missing(core: pd.DataFrame, measure: str, group: Group, years: list[int]) -> str:
+    """Why the group has no value in `years`, for warnings and captions: the survey did not
+    use the group's role name, or fewer than MIN_GROUP answered (with the counts)."""
+    renamed = [year for year in years if role_missing(core, group, year)]
+    small = [year for year in years if year not in renamed]
+    reasons = []
+    if renamed:
+        listed = ", ".join(str(year) for year in renamed)
+        reasons.append(f"the survey did not use the role name “{group['role']}” in {listed}")
+    if small:
+        counts = ", ".join(f"{answers(core, measure, group, year):,} in {year}" for year in small)
+        reasons.append(f"fewer than {MIN_GROUP} answers ({counts})")
+    return "; ".join(reasons)
+
+
+def latest_year(core: pd.DataFrame, measure: str) -> int:
+    """The last survey year that asked the measure's question."""
+    column = "ai_user" if measure == "use" else measure
+    return int(core.loc[core[column].notna(), "year"].max())
+
+
+def by_band(
+    core: pd.DataFrame,
+    measure: str,
+    breakdown: Literal["exp_band", "age_band"],
+    group: Group,
+) -> pd.DataFrame:
+    """The measure in its latest year by band (columns band, n, share, in_group), among
+    developers who match the group's other filters. Bands keep their order; bands under
+    MIN_GROUP are dropped. in_group marks the group's own band, or every band when the group
+    does not filter on `breakdown`."""
+    others = {key: value for key, value in group.items() if key != breakdown}
+    year = latest_year(core, measure)
+    rows = core[(core["year"] == year) & in_group(core, others)]
+    out = _shares(rows, measure, [breakdown], MIN_GROUP).drop(columns="year")
+    out = out.rename(columns={breakdown: "band"})
+    out["band"] = out["band"].astype(str)
+    out["in_group"] = out["band"].eq(group[breakdown]) if breakdown in group else True
+    return out
+
+
+def by_country(core: pd.DataFrame, measure: str, group: Group) -> pd.DataFrame:
+    """The measure in its latest year by country (columns country, iso3, n, share, chosen),
+    among developers who match the group's other filters; countries with at least MIN_GROUP
+    answers and an ISO-3 code. chosen marks the group's country."""
+    others = {key: value for key, value in group.items() if key != "country"}
+    year = latest_year(core, measure)
+    rows = core[(core["year"] == year) & in_group(core, others)]
+    out = _shares(rows, measure, ["country", "iso2"], MIN_GROUP)
+    out["iso3"] = out["iso2"].map(ISO3)
+    out = out.dropna(subset=["iso3"]).reset_index(drop=True)
+    out["chosen"] = out["country"].eq(group.get("country")).to_numpy(dtype=bool, na_value=False)
+    return out[["country", "iso3", "n", "share", "chosen"]]
+
+
+def topic_trend(
+    topics: pd.DataFrame, economies: pd.DataFrame, names: list[str], per_million: bool
+) -> pd.DataFrame:
+    """World pushers per GitHub topic and quarter (columns topic, period, quarter, value), every
+    quarter of the data for each topic in `names` order; a quarter where the topic is not
+    listed counts as 0. per_million: pushers per million world git pushes."""
+    periods = sorted(topics["period"].unique())
+    wide = topics[topics["topic"].isin(names)].pivot_table(
+        index="period", columns="topic", values="num_pushers"
+    )
+    wide = wide.reindex(index=periods, columns=names).fillna(0)
+    if per_million:
+        pushes = economies.groupby("period")["git_pushes"].sum().astype(float)
+        wide = wide.div(pushes.reindex(periods), axis=0) * 1e6
+    out = wide.reset_index().melt(id_vars="period", var_name="topic", value_name="value")
+    out["quarter"] = pd.PeriodIndex(out["period"], freq="Q").to_timestamp()
+    return out[["topic", "period", "quarter", "value"]].reset_index(drop=True)
+
+
+def side_by_side(mine: pd.DataFrame, everyone: pd.DataFrame, group: Group) -> pd.DataFrame:
+    """One frame for a chart: all developers, plus your group when there is one with data."""
+    parts = [everyone.assign(series=ALL_DEVELOPERS)]
+    if group and not mine.empty:
+        parts.append(mine.assign(series=YOUR_GROUP))
+    return pd.concat(parts, ignore_index=True)
+
+
+def quarter_label(period: str) -> str:
+    """ "2026Q2" -> "2026 Q2"."""
+    return period.replace("Q", " Q")
