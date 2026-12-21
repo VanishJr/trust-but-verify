@@ -4,9 +4,11 @@ A metric is written once here and every page imports it. The functions take data
 group and return data frames, so the tests can check them against plain pandas.
 """
 
+import math
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -31,6 +33,8 @@ EVERYONE = {
     "role": "All roles",
     "country": "All countries",
 }
+# widget keys, prefixed so they cannot clash with other widgets or session state
+WIDGET_KEYS = {key: f"filter_{key}" for key in FILTERS}
 YOUR_GROUP = "Your group"
 ALL_DEVELOPERS = "All developers"
 
@@ -53,7 +57,7 @@ def load_data() -> dict[str, pd.DataFrame]:
 
 def filter_options(core: pd.DataFrame) -> dict[str, list[str]]:
     """Choices for each filter, "All ..." first. Roles and countries come from the last survey
-    year, the year the 2026-only pages use; countries need at least MIN_GROUP answers there."""
+    year, the year the 2026-only pages use; countries need at least MIN_GROUP respondents there."""
     latest = core[core["year"] == core["year"].max()]
     counts = latest["country"].value_counts()
     choices = {
@@ -78,22 +82,23 @@ def sidebar_filters(core: pd.DataFrame) -> Group:
     for key, label in FILTERS.items():
         choice = saved.get(key, EVERYONE[key])
         index = options[key].index(choice) if choice in options[key] else 0
-        value = st.sidebar.selectbox(label, options[key], index=index, key=key)
+        value = st.sidebar.selectbox(label, options[key], index=index, key=WIDGET_KEYS[key])
         if value != EVERYONE[key]:
             group[key] = value
     st.session_state["group"] = group
     year = core["year"].max()
     n = int(in_group(core[core["year"] == year], group).sum())
-    st.sidebar.caption(f"{group_label(group)}. Answers in {year}: {n:,}")
+    label = group_label(group)
+    st.sidebar.caption(f"{label[:1].upper()}{label[1:]}. Respondents in {year}: {n:,}")
     return group
 
 
 def in_group(df: pd.DataFrame, group: Group) -> pd.Series:
-    """True for the rows of `df` that belong to the group."""
-    mask = pd.Series(True, index=df.index)
+    """True for the rows of `df` that belong to the group (a missing value is not in it)."""
+    mask = np.ones(len(df), dtype=bool)
     for key, value in group.items():
-        mask &= df[key].astype("string").eq(value).fillna(False)
-    return mask
+        mask &= (df[key] == value).to_numpy(dtype=bool, na_value=False)
+    return pd.Series(mask, index=df.index)
 
 
 def group_ids(core: pd.DataFrame, group: Group, year: int) -> pd.Index:
@@ -103,7 +108,8 @@ def group_ids(core: pd.DataFrame, group: Group, year: int) -> pd.Index:
 
 
 def group_label(group: Group) -> str:
-    """The group in words, for captions."""
+    """The group in words, for captions. Role names hold commas, so the parts are joined with
+    semicolons."""
     if not group:
         return ALL_DEVELOPERS
     words = {
@@ -112,7 +118,7 @@ def group_label(group: Group) -> str:
         "role": "{}",
         "country": "{}",
     }
-    return ", ".join(words[key].format(group[key]) for key in FILTERS if key in group)
+    return "; ".join(words[key].format(group[key]) for key in FILTERS if key in group)
 
 
 def series_colours(group: Group) -> dict[str, str]:
@@ -125,20 +131,55 @@ def series_colours(group: Group) -> dict[str, str]:
 # --- Formatting shared by the cards -------------------------------------------
 
 
-def pct(share: float | None) -> str:
+Tone = Literal["blue", "orange", "off"]
+
+
+def number(value: Any) -> float | None:
+    """`value` as a float, or None when there is no value (None, NaN, pd.NA, infinity)."""
+    if value is None or pd.isna(value):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def pct(share: Any) -> str:
     """A share as a whole percent; a dash when there is no value."""
-    if share is None or pd.isna(share):
-        return "—"
-    return f"{share:.0%}"
+    value = number(share)
+    return "—" if value is None else f"{round(value * 100)}%"
 
 
-def pts(change: float, versus: str) -> str:
-    """A change in shares as percentage points. A negative delta must start with a plain
-    minus for Streamlit to draw a down arrow."""
-    return f"{change * 100:+.1f} pts vs {versus}"
+def points(change: Any) -> float | None:
+    """A change in shares in percentage points, rounded as the card shows it."""
+    value = number(change)
+    # adding 0.0 turns -0.0 into 0.0
+    return None if value is None else round(value * 100, 1) + 0.0
 
 
-def tone(change: float, worse: Literal["up", "down"]) -> Literal["blue", "orange"]:
-    """Orange when the change goes the worrying way (`worse`), blue otherwise."""
-    worrying = change > 0 if worse == "up" else change < 0
+def pts(change: Any, versus: str) -> str | None:
+    """A change in shares as percentage points; None (no delta) when there is no value. A
+    negative delta must start with a plain minus for Streamlit to draw a down arrow; a change
+    that rounds to zero has no sign."""
+    value = points(change)
+    if value is None:
+        return None
+    return f"{value:{'+' if value else ''}.1f} pts vs {versus}"
+
+
+def tone(change: Any, worse: Literal["up", "down"]) -> Tone:
+    """Orange when the change goes the worrying way (`worse`), blue otherwise, and grey ("off")
+    when it rounds to zero or there is no value."""
+    value = points(change)
+    if not value:
+        return "off"
+    worrying = value > 0 if worse == "up" else value < 0
     return "orange" if worrying else "blue"
+
+
+def delta(change: Any, versus: str, worse: Literal["up", "down"]) -> dict[str, Any]:
+    """Keyword arguments for st.metric: the change, its colour and its arrow (none when grey)."""
+    colour = tone(change, worse)
+    return {
+        "delta": pts(change, versus),
+        "delta_color": colour,
+        "delta_arrow": "off" if colour == "off" else "auto",
+    }

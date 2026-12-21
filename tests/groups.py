@@ -7,5 +7,5 @@ SMALL = {"age_band": "65+", "exp_band": "0-4"}
 EMPTY = {"role": "Marketing/Sales professional", "age_band": "65+", "country": "Germany"}
 # a role name used only in the last two survey years
 RENAMED = {"role": "AI/ML engineer"}
-# enough answers overall in the last year, too few on its detail questions
+# enough respondents in the last year to be listed, under 100 on the questions themselves
 SMALL_COUNTRY = {"country": "Indonesia"}

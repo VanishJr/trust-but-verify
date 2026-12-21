@@ -7,6 +7,7 @@ utils.sidebar_filters().
 """
 
 import streamlit as st
+
 from utils import ACT_TITLE, DIAGNOSE_TITLE, INFO_TITLE, MONITOR_TITLE
 
 st.set_page_config(page_title="Trust, but Verify", page_icon=":material/fact_check:", layout="wide")

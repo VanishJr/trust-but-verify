@@ -1,4 +1,5 @@
 import streamlit as st
+
 from utils import MONITOR_TITLE, load_data, sidebar_filters
 
 data = load_data()
