@@ -16,6 +16,7 @@ from pathlib import Path
 
 import nbformat
 import plotly.io as pio
+from choreographer.browsers.chromium import Chromium
 
 from notebook_io import NOTEBOOK, PLOTLY_MIME, ROOT, figure, load, tagged
 
@@ -25,6 +26,15 @@ FIGURES = ROOT / "reports/figures"
 MANIFEST = "manifest.json"
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def pinned_chrome() -> str | None:
+    """The Chrome that `make chrome` downloads, or None. The committed PNGs are its renders:
+    another browser renders other bytes, and Kaleido hung on a CI runner's own Chrome."""
+    try:
+        return Chromium.find_browser(skip_local=False, verify_local=True)
+    except RuntimeError:  # not downloaded
+        return None
 
 
 def png_size(path: Path) -> tuple[int, int]:

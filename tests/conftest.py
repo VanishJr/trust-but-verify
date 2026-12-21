@@ -7,6 +7,7 @@ import plotly.io as pio
 import pytest
 from nbclient import NotebookClient
 
+from export_figures import pinned_chrome
 from notebook_io import NOTEBOOK, figure, load, tagged
 from trust_but_verify.build import PROCESSED, RAW
 from trust_but_verify.sources import SOURCES
@@ -83,7 +84,10 @@ def executed() -> nbformat.NotebookNode:
 
 @pytest.fixture(scope="session")
 def chrome() -> None:
-    """Skip unless Kaleido can start a browser: render a 16x9 test image."""
+    """Skip unless the Chrome that `make chrome` downloads is there and starts (a 16x9 test
+    image). Any other browser is not used: it renders other bytes, or hangs on a CI runner."""
+    if pinned_chrome() is None:
+        pytest.skip("run make chrome first")
     try:
         pio.to_image(go.Figure(), format="png", width=16, height=9)
     except RuntimeError:  # Plotly's "Chrome not found", or the browser failed to start

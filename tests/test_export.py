@@ -7,8 +7,17 @@ import nbformat
 import plotly.express as px
 import plotly.io as pio
 import pytest
+from choreographer.browsers import chromium
 
-from export_figures import FIGURES, MANIFEST, export, figure_hash, file_hash, png_size
+from export_figures import (
+    FIGURES,
+    MANIFEST,
+    export,
+    figure_hash,
+    file_hash,
+    pinned_chrome,
+    png_size,
+)
 from notebook_io import NOTEBOOK, PLOTLY_MIME, figure, load, tagged
 
 
@@ -53,6 +62,18 @@ def test_export_records_what_each_png_was_made_from(tmp_path, chrome):
     cell = tagged(load(path))["fig-demo"]
     recorded = json.loads((out / MANIFEST).read_text())
     assert recorded == {"demo": {"figure": figure_hash(cell), "png": file_hash(out / "demo.png")}}
+
+
+def test_chrome_tests_run_only_with_the_downloaded_chrome(monkeypatch, tmp_path):
+    # the committed PNGs are renders of the Chrome that `make chrome` downloads; Kaleido hung
+    # on a CI runner's own Chrome, and another browser would render other bytes
+    missing = tmp_path / "chrome"
+    monkeypatch.setattr(chromium, "get_chrome_download_path", lambda mkdir=False: missing)
+    monkeypatch.setattr(chromium, "get_old_chrome_download_path", lambda: tmp_path / "old")
+    monkeypatch.setenv("BROWSER_PATH", "/usr/bin/true")  # another browser on the machine
+    assert pinned_chrome() is None
+    missing.write_text("")
+    assert pinned_chrome() == str(missing)
 
 
 def test_export_refuses_a_figure_that_is_not_16_9(tmp_path):

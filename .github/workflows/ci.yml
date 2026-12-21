@@ -25,6 +25,7 @@ jobs:
         run: uv run ruff check .
       - name: Check formatting
         run: uv run ruff format --check .
-      # data/raw is not in the repository, so tests marked `raw` are skipped here.
+      # data/raw is not in the repository and Chrome is not downloaded (make chrome), so tests
+      # marked `raw` and `chrome` are skipped here; the runner's own Chrome is not used.
       - name: Test
         run: uv run pytest -rs
