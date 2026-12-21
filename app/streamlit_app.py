@@ -1,35 +1,30 @@
-"""Trust, but Verify: dashboard (stub that proves the deployment path)."""
+"""Trust, but Verify: the dashboard. Single entry point: `make app`.
 
-from pathlib import Path
+Runs on every page switch, so the page config and the navigation live here, once. Pages are
+ordered like the squiggle: Monitor (what?) -> Diagnose (why?) -> Act (what do developers
+keep?) -> Info. The sidebar is kept for the filters, which each page shows through
+utils.sidebar_filters().
+"""
 
-import pandas as pd
 import streamlit as st
+from utils import ACT_TITLE, DIAGNOSE_TITLE, INFO_TITLE, MONITOR_TITLE
 
-from trust_but_verify.metrics import use_share
+st.set_page_config(page_title="Trust, but Verify", page_icon=":material/fact_check:", layout="wide")
 
-# --- Page configuration and title ---------------------------------------------
-
-st.set_page_config(page_title="Trust, but Verify", page_icon="🔍", layout="wide")
-st.title("Trust, but Verify")
-st.caption("Source: Stack Overflow Developer Survey 2023–2026 | GitHub Innovation Graph")
-
-
-# --- Data ---------------------------------------------------------------------
-# Streamlit reruns the whole script on every interaction; cache_data reads the file once.
-
-
-@st.cache_data
-def load_core() -> pd.DataFrame:
-    path = Path(__file__).resolve().parent.parent / "data" / "processed" / "survey_core.parquet"
-    return pd.read_parquet(path)
-
-
-core = load_core()
-ai_use = use_share(core, []).set_index("year")["share"]
-
-# --- Key metrics --------------------------------------------------------------
-
-col1, col2, col3 = st.columns(3)
-col1.metric("Survey respondents", f"{len(core):,}")
-col2.metric("Use AI tools in 2026", f"{ai_use.loc[2026]:.0%}")
-col3.metric("Survey years", "2023–2026")
+# Page titles are questions; navigation on top keeps the sidebar for the filters
+pg = st.navigation(
+    {
+        "Monitor": [
+            st.Page(
+                "pages/monitor.py", title=MONITOR_TITLE, icon=":material/monitoring:", default=True
+            )
+        ],
+        "Diagnose": [
+            st.Page("pages/diagnose.py", title=DIAGNOSE_TITLE, icon=":material/troubleshoot:")
+        ],
+        "Act": [st.Page("pages/act.py", title=ACT_TITLE, icon=":material/construction:")],
+        "Info": [st.Page("pages/info.py", title=INFO_TITLE, icon=":material/info:")],
+    },
+    position="top",
+)
+pg.run()

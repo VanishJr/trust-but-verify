@@ -41,7 +41,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["scripts"]
+pythonpath = ["scripts", "app"]
 markers = [
     "raw: needs data/raw (run make data first)",
     "chrome: needs Chrome for Kaleido (run make chrome first)",

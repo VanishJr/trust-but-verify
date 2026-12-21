@@ -1,3 +1,8 @@
 [theme]
 base = "light"
 primaryColor = "#555555"
+# Card deltas and coloured words use Streamlit's named colours; these set them to the
+# course palette in src/trust_but_verify/palette.py (BLUE, ORANGE, GREY)
+blueColor = "#2E75B6"
+orangeColor = "#E07B39"
+grayColor = "#AAAAAA"
