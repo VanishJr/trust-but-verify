@@ -317,3 +317,123 @@ def side_by_side(mine: pd.DataFrame, everyone: pd.DataFrame, group: Group) -> pd
 def quarter_label(period: str) -> str:
     """ "2026Q2" -> "2026 Q2"."""
     return period.replace("Q", " Q")
+
+
+# --- Diagnose: the last survey's questions on avoiding AI, checking its output and tasks ----
+# Asked in the last survey year only. Definitions and bases as in the notebook (Q4, Q5, Q7).
+
+# the main reason to avoid AI (one answer each), with short labels
+AVOID_LABELS = {
+    "Concern over losing job skills or training an AI to replace you": (
+        "Fear of losing skills or being replaced"
+    ),
+    "I do not avoid using AI at work or school": "I do not avoid AI",
+    "Moral or ethical concerns": "Moral or ethical concerns",
+    "Issues with privacy or security": "Privacy or security",
+    "Environmental concerns": "Environmental concerns",
+    "Difficulty or lack of training": "Difficulty or lack of training",
+    "Other, please specify:": "Other",
+}
+# trust levels from least to most trust, with the notebook's short labels; "Not sure" is left
+# out of the choices (too few answers) but stays in the base of all levels
+TRUST_LEVELS = {
+    "I do not trust it for most work tasks": "Do not trust it for most work tasks",
+    "I trust it for low-risk work tasks only": "Trust it for low-risk tasks only",
+    "I trust it when I can easily verify the output": "Trust it when the output is easy to verify",
+    "I trust it for many tasks, but not important work decisions": (
+        "Trust it for many tasks, not important decisions"
+    ),
+    "I trust it for many tasks, including important work decisions": (
+        "Trust it for many tasks, incl. important decisions"
+    ),
+}
+ALL_LEVELS = "All levels"
+# steps taken before using an AI answer (several each); "I do not use AI tools." is not a step,
+# but those who ticked it stay in the base
+STEPS = [
+    "Run it locally",
+    "Compare against codebase context",
+    "Inspect tests/security implications",
+    "Read official docs",
+    "Use as-is",
+    "Search Stack Overflow",
+    "Ask a coworker",
+]
+NOT_A_STEP = "I do not use AI tools."
+TASKS = {
+    "design": "Design",
+    "implementation": "Implementation",
+    "review": "Review",
+    "debugging_refactoring": "Debugging/refactoring",
+    "documentation": "Documentation",
+    "architecture_exploration": "Architecture exploration",
+    "communication": "Communication",
+}
+TASK_MEASURES = {"Useful": "useful", "Less satisfying": "less satisfying"}
+# the answers each task measure counts ("Not applicable" stays in the base of useful);
+# "more satisfying" is the other side of the satisfaction question, for the notes
+TASK_ANSWERS = {
+    "useful": ("impact", ["Useful", "Very useful"]),
+    "less satisfying": ("sat", ["Somewhat decreased", "Greatly decreased"]),
+    "more satisfying": ("sat", ["Somewhat improved", "Greatly improved"]),
+}
+
+
+def _last_year(data: dict[str, pd.DataFrame], group: Group) -> pd.DataFrame:
+    """The group's rows of the last survey's own table (survey_2026)."""
+    core = data["survey_core"]
+    ids = group_ids(core, group, int(core["year"].max()))
+    wide = data["survey_2026"]
+    return wide[wide["response_id"].isin(ids)]
+
+
+def avoid_shares(data: dict[str, pd.DataFrame], group: Group) -> tuple[pd.DataFrame, int]:
+    """Share naming each main reason to avoid AI (columns answer, share; short labels, every
+    answer listed), among the group's members who answered; and how many answered. Empty
+    when fewer than MIN_GROUP answered."""
+    answers = _last_year(data, group)["avoid"].dropna().astype(str)
+    n = len(answers)
+    if n < MIN_GROUP:
+        return pd.DataFrame(columns=["answer", "share"]), n
+    shares = answers.map(AVOID_LABELS).value_counts(normalize=True)
+    shares = shares.reindex(list(AVOID_LABELS.values()), fill_value=0.0)
+    return shares.rename_axis("answer").reset_index(name="share"), n
+
+
+def verify_shares(
+    data: dict[str, pd.DataFrame], group: Group, level: str | None
+) -> tuple[pd.DataFrame, int]:
+    """Share who took each step before using an AI answer (columns step, share), among the
+    group's members who answered the trust question and the steps question, at one trust
+    level (None: all levels); and how many that is. Empty when fewer than MIN_GROUP."""
+    trust = _last_year(data, group)[["response_id", "trust_2026"]].dropna()
+    if level is not None:
+        trust = trust[trust["trust_2026"].astype(str) == level]
+    multi = data["survey_2026_multi"]
+    steps = multi[
+        (multi["question"] == "verify_steps") & multi["response_id"].isin(trust["response_id"])
+    ]
+    n = steps["response_id"].nunique()
+    if n < MIN_GROUP:
+        return pd.DataFrame(columns=["step", "share"]), n
+    picked = steps.drop_duplicates(["response_id", "option"])["option"].astype(str)
+    shares = (picked.value_counts() / n).reindex(STEPS, fill_value=0.0)
+    return shares.rename_axis("step").reset_index(name="share"), n
+
+
+def task_shares(
+    data: dict[str, pd.DataFrame], group: Group, measure: str, min_n: int | None = None
+) -> pd.DataFrame:
+    """Per task, the share giving the measure's answers (columns task, n, share) among the
+    group's members who answered that task's item; tasks with at least `min_n` answers
+    (default MIN_GROUP)."""
+    min_n = MIN_GROUP if min_n is None else min_n
+    prefix, counted = TASK_ANSWERS[measure]
+    rows = _last_year(data, group)
+    out = []
+    for task, name in TASKS.items():
+        answers = rows[f"{prefix}_{task}"].dropna().astype(str)
+        share = answers.isin(counted).mean() if len(answers) else float("nan")
+        out.append({"task": name, "n": len(answers), "share": share})
+    out = pd.DataFrame(out)
+    return out[out["n"] >= min_n].reset_index(drop=True)

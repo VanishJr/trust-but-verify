@@ -15,11 +15,17 @@ from trust_but_verify.metrics import MIN_GROUP
 from trust_but_verify.palette import BLUE, GREY, ORANGE
 from utils import (
     ALL_DEVELOPERS,
+    AVOID_LABELS,
     EVERYONE,
     FILTERS,
+    NOT_A_STEP,
     PROCESSED,
+    STEPS,
+    TASKS,
+    TRUST_LEVELS,
     YOUR_GROUP,
     answers,
+    avoid_shares,
     by_band,
     by_country,
     delta,
@@ -34,33 +40,26 @@ from utils import (
     sentence,
     series_colours,
     side_by_side,
+    task_shares,
     tone,
     topic_trend,
     trend,
+    verify_shares,
     why_missing,
 )
-from verify_notebook import _q1_values, _q2_values, _q3_values, _q8_values, _q10_values
+from verify_notebook import (
+    _q1_values,
+    _q2_values,
+    _q3_values,
+    _q4_values,
+    _q5_values,
+    _q7_values,
+    _q8_values,
+    _q10_values,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
-
-
-@pytest.fixture(scope="session")
-def data(core, survey_2026, survey_2026_multi, gh_economy_quarter, gh_topic_world):
-    """The tables of load_data(), from the conftest fixtures."""
-    return {
-        "survey_core": core,
-        "survey_2026": survey_2026,
-        "survey_2026_multi": survey_2026_multi,
-        "gh_economy_quarter": gh_economy_quarter,
-        "gh_topic_world": gh_topic_world,
-    }
-
-
-@pytest.fixture(scope="session")
-def nb_data(data, gh_language_world):
-    """The tables keyed as the notebook checker expects them."""
-    return {**data, "gh_language_world": gh_language_world}
 
 
 def test_filter_options(core):
@@ -469,3 +468,93 @@ def test_why_missing(core):
         "the survey did not use the role name “AI/ML engineer” in 2024; "
         f"fewer than {MIN_GROUP} answers ({answers(core, 'use', mixed, 2025):,} in 2025)"
     )
+
+
+# --- Diagnose -----------------------------------------------------------------
+
+
+def test_avoid_shares(data, nb_data):
+    fear = AVOID_LABELS["Concern over losing job skills or training an AI to replace you"]
+    young, _ = avoid_shares(data, {"age_band": "18-24"})
+    want = _q4_values(nb_data)["fear in 18-24"]
+    assert young.set_index("answer").loc[fear, "share"] == pytest.approx(want)
+    everyone, n = avoid_shares(data, {})
+    assert n == data["survey_2026"]["avoid"].notna().sum()
+    assert everyone["answer"].tolist() == list(AVOID_LABELS.values())
+    assert everyone["share"].sum() == pytest.approx(1)
+    # Indonesia: 60 answered this question
+    small, n_small = avoid_shares(data, SMALL_COUNTRY)
+    assert small.empty and 0 < n_small < MIN_GROUP
+
+
+def test_verify_shares(data, nb_data, core):
+    q5 = _q5_values(nb_data)
+    for level in TRUST_LEVELS:
+        steps, _ = verify_shares(data, {}, level)
+        want = q5[f"cell {level} / Use as-is"]
+        assert steps.set_index("step").loc["Use as-is", "share"] == pytest.approx(want)
+    wide, multi = data["survey_2026"], data["survey_2026_multi"]
+    answered_trust = set(wide.dropna(subset=["trust_2026"])["response_id"])
+    answered_steps = set(multi.loc[multi["question"] == "verify_steps", "response_id"])
+    base = answered_trust & answered_steps
+    steps, n = verify_shares(data, {}, None)
+    assert n == len(base) and steps["step"].tolist() == STEPS and NOT_A_STEP not in STEPS
+    novices = set(core.loc[(core["year"] == 2026) & (core["exp_band"] == "0-4"), "response_id"])
+    assert verify_shares(data, MID, None)[1] == len(base & novices)
+    # 0-4 years of coding who do not trust AI for most work: under 100
+    level = next(iter(TRUST_LEVELS))
+    mine, n_level = verify_shares(data, MID, level)
+    assert mine.empty and 0 < n_level < MIN_GROUP
+
+
+def test_task_shares(data, nb_data, core):
+    q7 = _q7_values(nb_data)
+    useful = task_shares(data, {}, "useful").set_index("task")["share"]
+    less = task_shares(data, {}, "less satisfying").set_index("task")["share"]
+    assert useful.index.tolist() == list(TASKS.values())
+    assert useful["Implementation"] == pytest.approx(q7["useful implementation"])
+    assert less["Implementation"] == pytest.approx(q7["less implementation"])
+    novices = core.loc[(core["year"] == 2026) & (core["exp_band"] == "0-4"), "response_id"]
+    wide = data["survey_2026"]
+    answers = wide.loc[wide["response_id"].isin(novices), "sat_implementation"].dropna()
+    mine = task_shares(data, MID, "less satisfying").set_index("task")
+    assert mine.loc["Implementation", "n"] == len(answers)
+    decreased = answers.isin(["Somewhat decreased", "Greatly decreased"]).mean()
+    assert mine.loc["Implementation", "share"] == pytest.approx(decreased)
+    assert task_shares(data, SMALL, "useful").empty
+
+
+def test_task_shares_more_satisfying(data):
+    wide = data["survey_2026"]
+    answers = wide["sat_implementation"].dropna().astype(str)
+    improved = answers.isin(["Somewhat improved", "Greatly improved"]).mean()
+    more = task_shares(data, {}, "more satisfying").set_index("task")["share"]
+    assert more["Implementation"] == pytest.approx(improved)
+
+
+def test_task_shares_at_the_100_answer_line(data):
+    # Israel, usefulness: two tasks have exactly 100 answers, one has 99
+    israel = {"country": "Israel"}
+    counts = task_shares(data, israel, "useful", min_n=0).set_index("task")["n"]
+    assert (counts == MIN_GROUP).any() and (counts == MIN_GROUP - 1).any()
+    shown = task_shares(data, israel, "useful")["task"].tolist()
+    assert shown == counts[counts >= MIN_GROUP].index.tolist()
+
+
+def test_diagnose_shares_keep_the_100_answer_rule(data, monkeypatch):
+    # move the line to Indonesia's own count: shown at the count, hidden one above it
+    import utils
+
+    _, n = avoid_shares(data, SMALL_COUNTRY)
+    _, n_steps = verify_shares(data, SMALL_COUNTRY, None)
+    n_task = task_shares(data, SMALL_COUNTRY, "useful", min_n=0).set_index("task")["n"]
+    for line, shown in ((n, True), (n + 1, False)):
+        monkeypatch.setattr(utils, "MIN_GROUP", line)
+        assert (not avoid_shares(data, SMALL_COUNTRY)[0].empty) is shown
+    for line, shown in ((n_steps, True), (n_steps + 1, False)):
+        monkeypatch.setattr(utils, "MIN_GROUP", line)
+        assert (not verify_shares(data, SMALL_COUNTRY, None)[0].empty) is shown
+    for line, shown in ((n_task["Implementation"], True), (n_task["Implementation"] + 1, False)):
+        monkeypatch.setattr(utils, "MIN_GROUP", line)
+        tasks = task_shares(data, SMALL_COUNTRY, "useful")["task"].tolist()
+        assert ("Implementation" in tasks) is shown

@@ -13,6 +13,8 @@ from trust_but_verify.palette import BLUE, GREY
 from utils import (
     ACT_TITLE,
     ALL_DEVELOPERS,
+    ALL_LEVELS,
+    AVOID_LABELS,
     DIAGNOSE_TITLE,
     EVERYONE,
     FILTERS,
@@ -20,9 +22,12 @@ from utils import (
     MEASURE_TITLES,
     MEASURES,
     MONITOR_TITLE,
+    TASK_MEASURES,
+    TRUST_LEVELS,
     WIDGET_KEYS,
     YOUR_GROUP,
     Group,
+    avoid_shares,
     by_band,
     by_country,
     filter_options,
@@ -30,8 +35,10 @@ from utils import (
     latest_year,
     pct,
     pts,
+    task_shares,
     topic_trend,
     trend,
+    verify_shares,
 )
 
 APP = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
@@ -153,6 +160,12 @@ def test_monitor_for_a_group(core):
     assert lines == {YOUR_GROUP: BLUE, ALL_DEVELOPERS: GREY}
     first, last = trend(core, "use", {})["year"].agg(["min", "max"])
     assert over_time["layout"]["title"]["text"].endswith(f"{first}–{last}")
+    # the comparison sits in the subtitle, as on the other pages
+    assert over_time["layout"]["title"]["subtitle"]["text"] == "Your group and all developers"
+    assert charts(at)[1]["layout"]["title"]["subtitle"]["text"] == "All developers"
+    germany = charts(start("monitor", {**MID, "country": "Germany"}))[1]
+    subtitle = germany["layout"]["title"]["subtitle"]["text"]
+    assert subtitle == "Developers who match your other filters: Germany"
     bars = {trace["name"]: trace["marker"]["color"] for trace in charts(at)[1]["data"]}
     assert bars[YOUR_GROUP] == BLUE and GREY in bars.values()
     everyone = charts(start("monitor"))[0]
@@ -269,3 +282,200 @@ def test_monitor_map_with_few_countries(core):
     want = by_country(core, "use", MID)
     note = at.tabs[2].caption[0].value
     assert all(f"{c} {pct(s)}" in note for c, s in zip(want["country"], want["share"], strict=True))
+
+
+# --- Diagnose -----------------------------------------------------------------
+
+FEAR = AVOID_LABELS["Concern over losing job skills or training an AI to replace you"]
+
+
+def share(frame, column, key):
+    return frame.set_index(column).loc[key, "share"]
+
+
+def bars_by_series(chart) -> dict[str, dict[str, float]]:
+    """series -> {category: share} of a grouped horizontal bar chart."""
+    return {
+        trace["name"]: dict(zip(values(trace["y"]), values(trace["x"]), strict=True))
+        for trace in chart["data"]
+    }
+
+
+def test_diagnose_cards(data):
+    at = start("diagnose")
+    assert not at.exception
+    # labels break onto a second line in the card
+    assert [" ".join(m.label.split()) for m in at.metric] == [
+        "Avoid AI mainly for fear of losing skills",
+        "Sometimes use AI output as-is",
+        "Find implementation less satisfying with AI",
+    ]
+    assert all(not m.delta for m in at.metric)  # no comparison for everyone
+    at = start("diagnose", MID)
+    assert [colour(m) for m in at.metric] == ["ORANGE", "ORANGE", "BLUE"]
+    cards = [
+        (
+            share(avoid_shares(data, MID)[0], "answer", FEAR),
+            share(avoid_shares(data, {})[0], "answer", FEAR),
+        ),
+        (
+            share(verify_shares(data, MID, None)[0], "step", "Use as-is"),
+            share(verify_shares(data, {}, None)[0], "step", "Use as-is"),
+        ),
+        (
+            share(task_shares(data, MID, "less satisfying"), "task", "Implementation"),
+            share(task_shares(data, {}, "less satisfying"), "task", "Implementation"),
+        ),
+    ]
+    for card, (mine, everyone) in zip(at.metric, cards, strict=True):
+        assert card.value == pct(mine) and card.delta == pts(mine - everyone, "all developers")
+    # the other side of the satisfaction question, as the notebook says
+    improved = [
+        share(task_shares(data, group, "more satisfying"), "task", "Implementation")
+        for group in (MID, {})
+    ]
+    assert all(pct(value) in at.metric[2].help for value in improved)
+
+
+def test_diagnose_caption():
+    caption = start("diagnose", {"age_band": "18-24"}).main.caption[0].value
+    assert "asked in 2026 only" in caption and "Aged 18-24 compared with all developers" in caption
+
+
+def test_diagnose_tabs_follow_the_switches(data):
+    at = start("diagnose", MID)
+    reasons = charts(at)[0]
+    colours = {trace["name"]: trace["marker"]["color"] for trace in reasons["data"]}
+    assert colours == {YOUR_GROUP: BLUE, ALL_DEVELOPERS: GREY}
+    everyone = avoid_shares(data, {})[0]
+    want = {
+        YOUR_GROUP: dict(zip(*avoid_shares(data, MID)[0].T.values, strict=True)),
+        ALL_DEVELOPERS: dict(zip(*everyone.T.values, strict=True)),
+    }
+    got = bars_by_series(reasons)
+    assert got.keys() == want.keys()
+    for series in want:
+        assert got[series] == pytest.approx(want[series])
+    # largest share of all developers on top (Plotly lists categories from the bottom)
+    order = everyone.sort_values("share", ascending=False)["answer"].tolist()
+    assert list(reasons["layout"]["yaxis"]["categoryarray"]) == order[::-1]
+    # your group's bar on top in each pair (the last trace is drawn on top)
+    assert [trace["name"] for trace in reasons["data"]] == [ALL_DEVELOPERS, YOUR_GROUP]
+    # the hover gives the number of answers
+    n_mine, n_all = avoid_shares(data, MID)[1], avoid_shares(data, {})[1]
+    assert [values(t["customdata"])[0][1] for t in reasons["data"]] == [n_all, n_mine]
+    assert all("answers)" in t["hovertemplate"] for t in reasons["data"])
+
+    box = at.selectbox(key="trust_level")
+    assert box.options == [ALL_LEVELS, *TRUST_LEVELS.values()]
+    for full, short in [(None, ALL_LEVELS), *((k, v) for k, v in TRUST_LEVELS.items())]:
+        at.selectbox(key="trust_level").select(short).run(timeout=60)
+        assert not at.exception
+        steps = charts(at)[1]
+        got = bars_by_series(steps)
+        mine, _ = verify_shares(data, MID, full)
+        everyone, _ = verify_shares(data, {}, full)
+        order = everyone.sort_values("share", ascending=False)["step"].tolist()
+        assert list(steps["layout"]["yaxis"]["categoryarray"]) == order[::-1]
+        subtitle = steps["layout"]["title"]["subtitle"]["text"]
+        if full is None:
+            assert subtitle == "Your group and all developers"
+        else:
+            assert subtitle.startswith(f"Developers who {short[:1].lower()}{short[1:]}")
+        assert got[ALL_DEVELOPERS] == pytest.approx(dict(zip(*everyone.T.values, strict=True)))
+        if mine.empty:
+            assert YOUR_GROUP not in got and at.tabs[1].warning
+        else:
+            assert got[YOUR_GROUP] == pytest.approx(dict(zip(*mine.T.values, strict=True)))
+
+    for name, measure in TASK_MEASURES.items():
+        at.segmented_control(key="task_measure").set_value(name).run(timeout=60)
+        tasks = charts(at)[2]
+        got = bars_by_series(tasks)
+        order = task_shares(data, {}, measure).sort_values("share", ascending=False)["task"]
+        assert list(tasks["layout"]["yaxis"]["categoryarray"]) == order.tolist()[::-1]
+        for series, group in ((YOUR_GROUP, MID), (ALL_DEVELOPERS, {})):
+            frame = task_shares(data, group, measure)
+            assert got[series] == pytest.approx(
+                dict(zip(frame["task"], frame["share"], strict=True))
+            )
+
+
+def test_diagnose_for_everyone():
+    at = start("diagnose")
+    assert len(charts(at)) == 3
+    for chart in charts(at):
+        assert [(t["name"], t["marker"]["color"]) for t in chart["data"]] == [
+            (ALL_DEVELOPERS, BLUE)
+        ]
+        subtitle = chart["layout"]["title"]["subtitle"]["text"]
+        assert subtitle.endswith("ll developers") and "your group" not in subtitle
+
+
+def test_diagnose_survives_an_empty_group():
+    for group in (SMALL, EMPTY):
+        at = start("diagnose", group)
+        assert not at.exception and [m.value for m in at.metric] == ["—"] * 3
+        assert all("Fewer than" in m.help for m in at.metric)
+        assert at.tabs[0].warning and at.tabs[1].warning and at.tabs[2].warning
+
+
+def test_diagnose_for_a_small_country():
+    at = start("diagnose", SMALL_COUNTRY)
+    assert not at.exception and at.metric[0].value == "—" and at.tabs[0].warning
+
+
+def test_diagnose_titles_and_captions(core, data):
+    year = int(core["year"].max())
+    at = start("diagnose", MID)
+    for chart in charts(at):
+        assert chart["layout"]["title"]["text"].endswith(f", {year}")
+        assert chart["layout"]["title"]["subtitle"]["text"] == "Your group and all developers"
+    n_mine, n_all = avoid_shares(data, MID)[1], avoid_shares(data, {})[1]
+    assert f"your group {n_mine:,}, all developers {n_all:,}" in at.tabs[0].caption[0].value
+    n_mine, n_all = verify_shares(data, MID, None)[1], verify_shares(data, {}, None)[1]
+    assert f"your group {n_mine:,}, all developers {n_all:,}" in at.tabs[1].caption[0].value
+    # less satisfying: the caption counts the tasks where more said satisfaction improved
+    at.segmented_control(key="task_measure").set_value("Less satisfying").run(timeout=60)
+    note = at.tabs[2].caption[0].value
+    less = task_shares(data, {}, "less satisfying").set_index("task")["share"]
+    more = task_shares(data, {}, "more satisfying").set_index("task")["share"]
+    assert f"{(more > less).sum()} of {len(less)} tasks" in note
+    # no filter, one trust level: no comparison in the subtitle
+    at = start("diagnose")
+    level = list(TRUST_LEVELS.values())[1]
+    at.selectbox(key="trust_level").select(level).run(timeout=60)
+    subtitle = charts(at)[1]["layout"]["title"]["subtitle"]["text"]
+    assert subtitle == f"Developers who {level[:1].lower()}{level[1:]}"
+
+
+def test_diagnose_withheld_group_is_not_in_the_subtitle():
+    # Indonesia: under 100 answers on all three questions, so only all developers are drawn
+    at = start("diagnose", SMALL_COUNTRY)
+    for chart in charts(at):
+        assert chart["layout"]["title"]["subtitle"]["text"] == "All developers"
+    assert "at this trust level" not in at.tabs[1].warning[0].value
+
+
+def test_diagnose_names_tasks_left_out():
+    # Israel: usefulness of two tasks has under 100 answers
+    at = start("diagnose", {"country": "Israel"})
+    note = at.tabs[2].caption[0].value
+    assert "Architecture exploration" in note and "Communication" in note
+    assert "Review" not in note.split("No bar")[-1]
+
+
+def test_diagnose_card_count_comes_from_its_question(data):
+    at = start("diagnose", SMALL_COUNTRY)
+    tasks = task_shares(data, SMALL_COUNTRY, "less satisfying", min_n=0).set_index("task")["n"]
+    assert at.metric[2].help == f"Fewer than 100 answers ({tasks['Implementation']:,})."
+
+
+def test_diagnose_card_at_the_100_answer_line(data, monkeypatch):
+    import utils
+
+    _, n = avoid_shares(data, SMALL_COUNTRY)
+    monkeypatch.setattr(utils, "MIN_GROUP", n)
+    assert start("diagnose", SMALL_COUNTRY).metric[0].value != "—"
+    monkeypatch.setattr(utils, "MIN_GROUP", n + 1)
+    assert start("diagnose", SMALL_COUNTRY).metric[0].value == "—"

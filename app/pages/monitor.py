@@ -137,7 +137,7 @@ with tab_time:
         category_orders={"series": [ALL_DEVELOPERS, YOUR_GROUP]},  # your group on top
         markers=True,
         custom_data=["series", "n"],
-        title=f"{title}, {both}, {first}–{end}",
+        title=f"{title}, {first}–{end}",
         template="plotly_white",
     )
     fig.update_traces(
@@ -160,7 +160,9 @@ with tab_time:
             yshift=shift if len(ends) > 1 else 0,
             font={"color": BLUE if end_point["series"] == focus else GREY_TEXT},
         )
-    fig.update_layout(showlegend=False, title_x=0, margin={"r": 120})
+    fig.update_layout(
+        showlegend=False, title_x=0, title_subtitle_text=sentence(both), margin={"r": 120, "t": 90}
+    )
     fig.update_xaxes(title=None, showgrid=False, tickvals=everyone["year"].tolist())
     fig.update_yaxes(title=None, showgrid=False, tickformat=".0%", rangemode="tozero")
     st.plotly_chart(fig, width="stretch")
@@ -179,6 +181,7 @@ with tab_group:
     breakdown = "exp_band" if name == FILTERS["exp_band"] else "age_band"
     others = {key: value for key, value in group.items() if key != breakdown}
     among = group_label(others) if others else "all developers"
+    population = f"Developers who match your other filters: {among}" if others else "All developers"
     bars = by_band(core, measure, breakdown, group)
     if bars.empty:
         if role_missing(core, others, last):
@@ -198,7 +201,7 @@ with tab_group:
             color_discrete_map={YOUR_GROUP: BLUE, "Other bands": GREY},
             category_orders={"band": bars["band"].tolist()},
             custom_data=["n"],
-            title=f"{title}, by {name.lower()}, {among}, {last}",
+            title=f"{title}, by {name.lower()}, {last}",
             template="plotly_white",
         )
         fig.update_traces(
@@ -209,7 +212,14 @@ with tab_group:
             hovertemplate="%{y}: %{x:.1%} (%{customdata[0]:,} answers)<extra></extra>",
         )
         # the height follows the number of bars, so a lone bar stays a bar
-        fig.update_layout(showlegend=False, title_x=0, bargap=0.35, height=140 + 70 * len(bars))
+        fig.update_layout(
+            showlegend=False,
+            title_x=0,
+            title_subtitle_text=population,
+            bargap=0.35,
+            height=160 + 70 * len(bars),
+            margin={"t": 90, "b": 10},
+        )
         fig.update_xaxes(visible=False)
         fig.update_yaxes(title=None, showgrid=False, type="category")
         st.plotly_chart(fig, width="stretch")
@@ -219,6 +229,7 @@ with tab_group:
 with tab_country:
     others = {key: value for key, value in group.items() if key != "country"}
     among = group_label(others) if others else "all developers"
+    population = f"Developers who match your other filters: {among}" if others else "All developers"
     # the chosen country last, so its outline is drawn on top
     countries = by_country(core, measure, group).sort_values("chosen", kind="stable")
     if countries.empty:
@@ -236,7 +247,7 @@ with tab_country:
             color_continuous_scale=[LIGHT_BLUE, BLUE],
             hover_name="country",
             custom_data=["n"],
-            title=f"{title}, by country, {among}, {last}",
+            title=f"{title}, by country, {last}",
             template="plotly_white",
         )
         fig.update_traces(
@@ -257,6 +268,7 @@ with tab_country:
         few = len(countries) < 3
         fig.update_layout(
             title_x=0,
+            title_subtitle_text=population,
             height=520,
             margin={"l": 0, "r": 0, "b": 0},
             coloraxis_showscale=not few,

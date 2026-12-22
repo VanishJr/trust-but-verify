@@ -56,6 +56,24 @@ def gh_topic_world() -> pd.DataFrame:
 
 
 @pytest.fixture(scope="session")
+def data(core, survey_2026, survey_2026_multi, gh_economy_quarter, gh_topic_world):
+    """The tables of load_data(), from the conftest fixtures."""
+    return {
+        "survey_core": core,
+        "survey_2026": survey_2026,
+        "survey_2026_multi": survey_2026_multi,
+        "gh_economy_quarter": gh_economy_quarter,
+        "gh_topic_world": gh_topic_world,
+    }
+
+
+@pytest.fixture(scope="session")
+def nb_data(data, gh_language_world):
+    """The tables keyed as the notebook checker expects them."""
+    return {**data, "gh_language_world": gh_language_world}
+
+
+@pytest.fixture(scope="session")
 def notebook() -> nbformat.NotebookNode:
     """The committed notebook with its stored outputs."""
     return load()
