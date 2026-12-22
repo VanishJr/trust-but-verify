@@ -178,6 +178,10 @@ def test_monitor_for_a_group(core):
     germany = charts(start("monitor", {**MID, "country": "Germany"}))[1]
     subtitle = germany["layout"]["title"]["subtitle"]["text"]
     assert subtitle == "Developers who match your other filters: Germany"
+    world = charts(at)[2]["layout"]["title"]["subtitle"]["text"]
+    assert world == "Developers who match your other filters: 0-4 years of coding"
+    world = charts(start("monitor", {"country": "Germany"}))[2]["layout"]["title"]["subtitle"]
+    assert world["text"] == "All developers"
     bars = {trace["name"]: trace["marker"]["color"] for trace in charts(at)[1]["data"]}
     assert bars[YOUR_GROUP] == BLUE and GREY in bars.values()
     everyone = charts(start("monitor"))[0]
@@ -264,8 +268,9 @@ def test_monitor_survives_an_empty_group():
         assert [m.value for m in at.metric[:3]] == ["—"] * 3
         # EMPTY's role is a last-year name, so its distrust card names the rename instead
         assert all("Fewer than" in m.help or "role name" in m.help for m in at.metric[:3])
-        # the warning sits in the tab whose chart lost its line
+        # the warning sits in the tab whose chart lost its line, and the subtitle drops the group
         assert at.tabs[0].warning and at.tabs[2].warning
+        assert charts(at)[0]["layout"]["title"]["subtitle"]["text"] == "All developers"
 
 
 def test_monitor_for_a_small_country(core):
@@ -342,11 +347,14 @@ def test_diagnose_cards(data):
     for card, (mine, everyone) in zip(at.metric, cards, strict=True):
         assert card.value == pct(mine) and card.delta == pts(mine - everyone, "all developers")
     # the other side of the satisfaction question, as the notebook says
-    improved = [
+    mine, everyone = (
         share(task_shares(data, group, "more satisfying"), "task", "Implementation")
         for group in (MID, {})
-    ]
-    assert all(pct(value) in at.metric[2].help for value in improved)
+    )
+    note = f"It improved for {pct(mine)} of your group and {pct(everyone)} of all developers."
+    assert note in at.metric[2].help
+    # most who ticked "Use as-is" also checked: true for all developers, not every group
+    assert "among all developers, most who ticked it" in at.metric[1].help
 
 
 def test_diagnose_caption():
@@ -376,7 +384,9 @@ def test_diagnose_tabs_follow_the_switches(data):
     # the hover gives the number of answers
     n_mine, n_all = avoid_shares(data, MID)[1], avoid_shares(data, {})[1]
     assert [values(t["customdata"])[0][1] for t in reasons["data"]] == [n_all, n_mine]
-    assert all("answers)" in t["hovertemplate"] for t in reasons["data"])
+    assert all(
+        "%{x:.1%} (%{customdata[1]:,} answers)" in t["hovertemplate"] for t in reasons["data"]
+    )
 
     box = at.selectbox(key="trust_level")
     assert box.options == [ALL_LEVELS, *TRUST_LEVELS.values()]
@@ -385,8 +395,10 @@ def test_diagnose_tabs_follow_the_switches(data):
         assert not at.exception
         steps = charts(at)[1]
         got = bars_by_series(steps)
-        mine, _ = verify_shares(data, MID, full)
-        everyone, _ = verify_shares(data, {}, full)
+        mine, n_mine = verify_shares(data, MID, full)
+        everyone, n_all = verify_shares(data, {}, full)
+        counts = [values(trace["customdata"])[0][1] for trace in steps["data"]]
+        assert counts == ([n_all] if mine.empty else [n_all, n_mine])
         order = everyone.sort_values("share", ascending=False)["step"].tolist()
         assert list(steps["layout"]["yaxis"]["categoryarray"]) == order[::-1]
         subtitle = steps["layout"]["title"]["subtitle"]["text"]
@@ -447,18 +459,44 @@ def test_diagnose_titles_and_captions(core, data):
     assert f"your group {n_mine:,}, all developers {n_all:,}" in at.tabs[0].caption[0].value
     n_mine, n_all = verify_shares(data, MID, None)[1], verify_shares(data, {}, None)[1]
     assert f"your group {n_mine:,}, all developers {n_all:,}" in at.tabs[1].caption[0].value
-    # less satisfying: the caption counts the tasks where more said satisfaction improved
+    # the satisfaction note belongs to Less satisfying only
+    assert "improved" not in at.tabs[2].caption[0].value
     at.segmented_control(key="task_measure").set_value("Less satisfying").run(timeout=60)
     note = at.tabs[2].caption[0].value
-    less = task_shares(data, {}, "less satisfying").set_index("task")["share"]
-    more = task_shares(data, {}, "more satisfying").set_index("task")["share"]
-    assert f"{(more > less).sum()} of {len(less)} tasks" in note
+    assert balance(data, {}, "all developers") in note and balance(data, MID, "your group") in note
     # no filter, one trust level: no comparison in the subtitle
     at = start("diagnose")
     level = list(TRUST_LEVELS.values())[1]
     at.selectbox(key="trust_level").select(level).run(timeout=60)
     subtitle = charts(at)[1]["layout"]["title"]["subtitle"]["text"]
     assert subtitle == f"Developers who {level[:1].lower()}{level[1:]}"
+
+
+def balance(data, group, name) -> str:
+    """The satisfaction note for one group: tasks where more said it improved than decreased,
+    and implementation's two shares."""
+    more = task_shares(data, group, "more satisfying").set_index("task")["share"]
+    less = task_shares(data, group, "less satisfying").set_index("task")["share"]
+    task = "Implementation"
+    return (
+        f"{name}: {(more > less).sum()} of {len(more)} tasks ({task.lower()}: "
+        f"{pct(more[task])} against {pct(less[task])})"
+    )
+
+
+def test_diagnose_satisfaction_note_for_a_group(data):
+    # Switzerland: 6 of 7 tasks, unlike all developers' 7 of 7
+    group = {"country": "Switzerland"}
+    at = start("diagnose", group)
+    at.segmented_control(key="task_measure").set_value("Less satisfying").run(timeout=60)
+    note = at.tabs[2].caption[0].value
+    mine, everyone = balance(data, group, "your group"), balance(data, {}, "all developers")
+    assert mine.startswith("your group: 6 of 7") and everyone.startswith("all developers: 7 of 7")
+    assert mine in note and everyone in note
+    # a group without bars gets no figures of its own
+    at = start("diagnose", SMALL_COUNTRY)
+    at.segmented_control(key="task_measure").set_value("Less satisfying").run(timeout=60)
+    assert "your group:" not in at.tabs[2].caption[0].value
 
 
 def test_diagnose_withheld_group_is_not_in_the_subtitle():

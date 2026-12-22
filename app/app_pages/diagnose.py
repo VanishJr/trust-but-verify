@@ -17,6 +17,7 @@ from utils import (
     TASK_MEASURES,
     TRUST_LEVELS,
     YOUR_GROUP,
+    Group,
     avoid_shares,
     delta,
     group_label,
@@ -62,6 +63,17 @@ def too_few(n: int, where: str = "") -> str:
         f"No bars: your group ({label}) has {n:,} answers{where}, fewer than {MIN_GROUP}. "
         "Only all developers are shown."
     )
+
+
+def balance(who: Group, name: str) -> str:
+    """The other side of the satisfaction question for one group: in how many tasks more said
+    their satisfaction improved than decreased, and the two shares for the card's task."""
+    more = task_shares(data, who, "more satisfying").set_index("task")["share"]
+    less = task_shares(data, who, "less satisfying").set_index("task")["share"]
+    text = f"{name}: {(more > less).sum()} of {len(more)} tasks"
+    if CARD_TASK in more.index:
+        text += f" ({CARD_TASK.lower()}: {pct(more[CARD_TASK])} against {pct(less[CARD_TASK])})"
+    return text
 
 
 def compared(mine: pd.DataFrame) -> str:
@@ -252,11 +264,11 @@ with tab_tasks:
     other_side = ""
     if measure == "less satisfying":
         # the other side of the question, as the notebook says: more often it improved
-        more = task_shares(data, {}, "more satisfying").set_index("task")["share"]
-        less = everyone.set_index("task")["share"].reindex(more.index)
+        sides = [balance({}, "all developers")]
+        if group and not mine.empty:
+            sides.append(balance(group, "your group"))
         other_side = (
-            f" For {(more > less).sum()} of {len(less)} tasks more AI users said their "
-            f"satisfaction improved than decreased ({CARD_TASK.lower()}: {pct(more[CARD_TASK])} "
-            f"against {pct(less[CARD_TASK])})."
+            " Tasks where more AI users said their satisfaction improved than decreased, "
+            f"{'; '.join(sides)}."
         )
     st.caption(f"Base: AI users who answered the item for each task.{useful}{other_side}{note}")

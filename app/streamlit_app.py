@@ -4,6 +4,10 @@ Runs on every page switch, so the page config and the navigation live here, once
 ordered like the squiggle: Monitor (what?) -> Diagnose (why?) -> Act (what do developers
 keep?) -> Info. The sidebar is kept for the filters, which each page shows through
 utils.sidebar_filters().
+
+The pages live in app_pages/, not pages/: Streamlit treats a pages/ folder next to this file
+as its older multipage app, and on a freshly started server a direct link to a page then
+opened without the top navigation.
 """
 
 import streamlit as st
