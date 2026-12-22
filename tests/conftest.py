@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from pathlib import Path
 
 import nbformat
@@ -7,7 +8,7 @@ import plotly.io as pio
 import pytest
 from nbclient import NotebookClient
 
-from export_figures import pinned_chrome
+from export_figures import pinned_chrome, pinned_map_shapes
 from notebook_io import NOTEBOOK, figure, load, tagged
 from trust_but_verify.build import PROCESSED, RAW
 from trust_but_verify.sources import SOURCES
@@ -101,7 +102,7 @@ def executed() -> nbformat.NotebookNode:
 
 
 @pytest.fixture(scope="session")
-def chrome() -> None:
+def chrome() -> Iterator[None]:
     """Skip unless the Chrome that `make chrome` downloads is there and starts (a 16x9 test
     image). Any other browser is not used: it renders other bytes, or hangs on a CI runner."""
     if pinned_chrome() is None:
@@ -110,3 +111,6 @@ def chrome() -> None:
         pio.to_image(go.Figure(), format="png", width=16, height=9)
     except RuntimeError:  # Plotly's "Chrome not found", or the browser failed to start
         pytest.skip("run make chrome first")
+    # the committed PNGs and the notebook's own PNGs are renders of the pinned map shapes
+    with pinned_map_shapes():
+        yield

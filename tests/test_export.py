@@ -2,16 +2,19 @@
 
 import base64
 import json
+from pathlib import Path
 
 import nbformat
 import plotly.express as px
 import plotly.io as pio
 import pytest
 from choreographer.browsers import chromium
+from plotly.offline import get_plotlyjs_version
 
 from export_figures import (
     FIGURES,
     MANIFEST,
+    MAP_SHAPES,
     export,
     figure_hash,
     file_hash,
@@ -74,6 +77,32 @@ def test_chrome_tests_run_only_with_the_downloaded_chrome(monkeypatch, tmp_path)
     assert pinned_chrome() is None
     missing.write_text("")
     assert pinned_chrome() == str(missing)
+
+
+def test_static_renders_use_the_pinned_map_shapes(tmp_path, monkeypatch):
+    # Plotly loads the shapes of a map from its CDN at every render, and that file changes (it
+    # did on 2026-12-22, and q8a.png went stale). The shapes released with the plotly.js that
+    # renders the figures are fixed.
+    tag = f"v{get_plotlyjs_version()}"
+    assert MAP_SHAPES == f"https://cdn.jsdelivr.net/gh/plotly/plotly.js@{tag}/topojson/dist/"
+    monkeypatch.setattr(pio.defaults, "topojson", None)
+    seen = []
+
+    def write_image(fig, path, **kwargs):
+        seen.append(pio.defaults.topojson)
+        Path(path).write_bytes(b"png")
+
+    monkeypatch.setattr(pio, "write_image", write_image)
+    export(notebook_file(tmp_path, demo=px.line(x=[1], y=[1], width=960, height=540)), tmp_path)
+    assert seen == [MAP_SHAPES]
+    # only for the export: other renders keep their own setting
+    assert pio.defaults.topojson is None
+
+
+@pytest.mark.chrome
+def test_chrome_tests_render_with_the_pinned_map_shapes(chrome):
+    # the notebook's own PNGs are checked with pio.to_image, outside export()
+    assert pio.defaults.topojson == MAP_SHAPES
 
 
 def test_export_refuses_a_figure_that_is_not_16_9(tmp_path):

@@ -12,11 +12,14 @@ Usage: `make figures` (after `make notebook`; needs Chrome, see `make chrome`).
 import hashlib
 import json
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import nbformat
 import plotly.io as pio
 from choreographer.browsers.chromium import Chromium
+from plotly.offline import get_plotlyjs_version
 
 from notebook_io import NOTEBOOK, PLOTLY_MIME, ROOT, figure, load, tagged
 
@@ -27,6 +30,12 @@ MANIFEST = "manifest.json"
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
+# Plotly loads the shapes of a map from its CDN at every render, and that file changes (it did
+# on 2026-12-22). The shapes released with the plotly.js that renders the figures stay the same.
+MAP_SHAPES = (
+    f"https://cdn.jsdelivr.net/gh/plotly/plotly.js@v{get_plotlyjs_version()}/topojson/dist/"
+)
+
 
 def pinned_chrome() -> str | None:
     """The Chrome that `make chrome` downloads, or None. The committed PNGs are its renders:
@@ -35,6 +44,18 @@ def pinned_chrome() -> str | None:
         return Chromium.find_browser(skip_local=False, verify_local=True)
     except RuntimeError:  # not downloaded
         return None
+
+
+@contextmanager
+def pinned_map_shapes() -> Iterator[None]:
+    """Render maps with MAP_SHAPES inside the block, so a PNG made today is made again
+    tomorrow; the setting before is restored after it."""
+    before = pio.defaults.topojson
+    pio.defaults.topojson = MAP_SHAPES
+    try:
+        yield
+    finally:
+        pio.defaults.topojson = before
 
 
 def png_size(path: Path) -> tuple[int, int]:
@@ -75,7 +96,8 @@ def export(notebook: Path = NOTEBOOK, out: Path = FIGURES) -> list[Path]:
     written, manifest = [], {}
     for name, (_, cell, fig) in figures.items():
         path = out / f"{name}.png"
-        pio.write_image(fig, path, width=SIZE[0], height=SIZE[1], scale=SCALE)
+        with pinned_map_shapes():
+            pio.write_image(fig, path, width=SIZE[0], height=SIZE[1], scale=SCALE)
         written.append(path)
         manifest[name] = {"figure": figure_hash(cell), "png": file_hash(path)}
     for stale in out.glob("*.png"):
