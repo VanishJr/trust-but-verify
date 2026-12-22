@@ -33,6 +33,7 @@ from utils import (
     side_by_side,
     sidebar_filters,
     topic_trend,
+    topics_start,
     want_left_empty,
 )
 
@@ -292,8 +293,7 @@ with tab_topics:
     per_million = COUNTS[count]
     lines = topic_trend(topics, economies, TOPICS, per_million)
     # from the start of the year before the first of these topics was listed, as the notebook
-    first_year = lines.loc[lines["value"] > 0, "quarter"].dt.year.min() - 1
-    lines = lines[lines["quarter"].dt.year >= first_year].copy()
+    lines = lines[lines["period"] >= topics_start(topics)].copy()
     lines["label"] = lines["period"].map(quarter_label)
     first = lines["period"].min()
     what = (

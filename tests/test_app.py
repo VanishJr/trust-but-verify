@@ -1,5 +1,7 @@
 import base64
 import json
+import re
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -23,10 +25,13 @@ from utils import (
     DIAGNOSE_TITLE,
     EVERYONE,
     FILTERS,
+    GITHUB_LISTING,
     INFO_TITLE,
     MEASURE_TITLES,
     MEASURES,
     MONITOR_TITLE,
+    NOTEBOOK_URL,
+    REPO_URL,
     TASK_MEASURES,
     TOP_AGENTS,
     TOPICS,
@@ -39,11 +44,13 @@ from utils import (
     by_band,
     by_country,
     filter_options,
+    group_ids,
     in_group,
     latest_year,
     pct,
     pts,
     quarter_label,
+    series_colours,
     task_shares,
     topic_trend,
     trend,
@@ -51,7 +58,8 @@ from utils import (
     want_left_empty,
 )
 
-APP = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "app" / "streamlit_app.py"
 GERMANY = {"country": "Germany"}
 
 
@@ -952,3 +960,297 @@ def test_topic_labels_keep_apart():
         gaps = np.diff(sorted(labels.values())) * plot / (high - low)
         assert gaps.min() >= 14
         assert max(labels.values()) <= high
+
+
+# --- Info ---------------------------------------------------------------------
+
+README = (ROOT / "data" / "README.md").read_text()
+LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+# the only kinds of element Info shows: text
+TEXT_ELEMENTS = {"title", "subheader", "markdown", "caption"}
+
+
+def walk(node):
+    """A block and everything under it, in page order."""
+    yield node
+    for child in getattr(node, "children", {}).values():
+        yield from walk(child)
+
+
+def page_text(at: AppTest) -> str:
+    """All text on the page (outside the sidebar), one element per line."""
+    return "\n".join(n.value for n in walk(at.main) if not hasattr(n, "children"))
+
+
+def act_topics_start() -> str:
+    """The first quarter the GitHub topics chart on Act draws, as a label ("2022 Q1")."""
+    first = values(charts(start("act"))[1]["data"][0]["x"])[0]
+    return quarter_label(str(pd.Period(first[:10], freq="Q")))
+
+
+def test_info_has_no_cards_tabs_or_filters():
+    at = start("info")
+    assert not at.exception
+    leaves = [n for n in walk(at.main) if not hasattr(n, "children")]
+    assert {n.type for n in leaves} == TEXT_ELEMENTS
+    assert [s.value for s in at.subheader] == [
+        "How to read the dashboard",
+        "Definitions",
+        "What the numbers do not say",
+        "More",
+    ]
+    assert not at.metric and not at.tabs and not at.get("plotly_chart")
+    assert not at.selectbox and not at.multiselect and not at.segmented_control
+    # no filters, so no sidebar at all
+    assert not dict(at.sidebar.children)
+    # the two sources side by side, each in a box with a border, the boxes of the same height
+    boxes = [column.children[0] for column in at.columns]
+    assert len(boxes) == 2 and all(box.proto.flex_container.border for box in boxes)
+    assert all(box.proto.height_config.use_stretch for box in boxes)
+    # no other blocks: no expander, popover or third box
+    blocks = [n.type for n in walk(at.main) if hasattr(n, "children")]
+    assert blocks == [
+        "main",
+        "flex_container",
+        "column",
+        "flex_container",
+        "column",
+        "flex_container",
+    ]
+    bordered = [
+        n for n in walk(at.main) if n.type == "flex_container" and n.proto.flex_container.border
+    ]
+    assert len(bordered) == 2
+
+
+def test_info_is_the_same_for_every_group():
+    at = start(group=MID)
+    at.switch_page("app_pages/info.py").run(timeout=60)
+    assert not at.exception and page_text(at) == page_text(start("info"))
+
+
+def test_info_sources(core, data):
+    text = page_text(start("info"))
+    per_year = core.groupby("year").size()
+    first, last = per_year.index.min(), per_year.index.max()
+    # the respondents add up to the table sizes data/README.md gives
+    assert f"| `survey_core.parquet` | {per_year.sum():,} |" in README
+    assert per_year[last] == len(data["survey_2026"])
+    assert f"**Stack Overflow Developer Survey, {first}–{last}**" in text
+    assert (
+        "What developers say: AI use, attitude to AI, trust in AI output, reasons to avoid AI, "
+        "checking AI output, usefulness and satisfaction by task, and coding agents."
+    ) in text
+    listed = " · ".join(f"{n:,} ({year})" for year, n in per_year.items())
+    assert f"Respondents: {listed}." in text
+    periods = sorted(data["gh_topic_world"]["period"].unique())
+    assert periods == sorted(data["gh_economy_quarter"]["period"].unique())
+    span = f"{quarter_label(periods[0])}–{quarter_label(periods[-1])}"
+    assert f"**GitHub Innovation Graph, {span}**" in text
+    assert (
+        "Public activity only. GitHub lists a topic for an economy (a country or region) and "
+        f"quarter only when it has more than {GITHUB_LISTING} pushers, so the totals are lower "
+        "bounds."
+    ) in text
+    # the topics chart starts later than the data, as Act draws it
+    assert periods[0] < "2022Q1"
+    assert (
+        f"The topics chart on Act starts in {act_topics_start()}, a year before the first of its "
+        "topics is listed."
+    ) in text
+
+
+def test_github_listing_is_the_readme_threshold():
+    # data/README.md, "Innovation Graph threshold"
+    assert f"only when it has more than {GITHUB_LISTING} pushers" in README
+
+
+def test_info_licences_attribution_and_links():
+    at = start("info")
+    text = page_text(at)
+    attribution = re.search(r'Attribution: "([^"]+)"', README).group(1)
+    licences = dict(LINK.findall(README))
+    odbl, cc0 = licences["Open Database License (ODbL) 1.0"], licences["CC0 1.0"]
+    assert f"Attribution: {attribution} Licence: [ODbL 1.0]({odbl})." in text
+    assert f"Licence: [CC0 1.0]({cc0})." in text
+    # the licence lines in normal text, not small grey captions, so they read well
+    leaves = [n for n in walk(at.main) if not hasattr(n, "children")]
+    licence_lines = [n.type for n in leaves if n.value.startswith(("Attribution:", "Licence:"))]
+    assert licence_lines == ["markdown", "markdown"]
+    assert set(LINK.findall(text)) == {
+        ("ODbL 1.0", odbl),
+        ("CC0 1.0", cc0),
+        ("Full analysis (notebook)", NOTEBOOK_URL),
+        ("Source code and data", REPO_URL),
+    }
+    assert NOTEBOOK_URL == f"{REPO_URL}/blob/main/notebooks/analysis.ipynb"
+    assert (ROOT / "notebooks" / "analysis.ipynb").is_file()
+    remote = subprocess.run(
+        ["git", "remote", "get-url", "origin"], cwd=ROOT, capture_output=True, text=True
+    ).stdout.strip()
+    if remote.startswith("https://github.com/"):  # not in a clone of a local folder
+        assert REPO_URL == remote.removesuffix(".git")
+    # the byline: the author's name, once
+    assert at.caption[0].value == (
+        "Two public sources, pinned snapshots. Analysis and dashboard by Ivan Logutov."
+    )
+    assert text.count("Ivan Logutov") == 1
+
+
+def test_info_colour_words():
+    text = page_text(start("info"))
+    # Streamlit's named colours, set to the palette by the theme
+    # (test_theme_colours_match_palette)
+    assert (
+        "- :blue[**Blue**] is your group: the developers who match the filters in the sidebar, "
+        "or all developers when no filter is set. On the GitHub topics chart, blue marks the "
+        "topics you choose."
+    ) in text
+    assert (
+        "- :gray[**Grey**] is all developers, shown for comparison, or context such as the other "
+        "bands, the other topics and the GitHub cards."
+    ) in text
+    assert (
+        "- :orange[**Orange**] marks what needs attention. On Monitor it is a change the worrying "
+        "way, for example distrust going up. On Diagnose it is a share above all developers. The "
+        "other way is blue."
+    ) in text
+    assert set(re.findall(r":(\w+)\[", text)) == {"blue", "gray", "orange"}
+    # as the pages draw them
+    assert series_colours({}) == {ALL_DEVELOPERS: BLUE}
+    assert series_colours(MID) == {YOUR_GROUP: BLUE, ALL_DEVELOPERS: GREY}
+
+
+def test_info_names_the_unfiltered_github_cards():
+    text = page_text(start("info"))
+    for page in ("Monitor", "Act"):
+        card = start(page.lower()).metric[-1]
+        # the grey GitHub card, the same with a filter set
+        assert colour(card) == "GRAY"
+        assert start(page.lower(), MID).metric[-1].value == card.value
+        topic = card.label.split(",")[0]
+        assert f"{topic} card on {page}" in text
+    assert (
+        "The claude-code card on Monitor, the ai-agents card on Act and the GitHub topics chart "
+        "show all of public GitHub. The filters do not apply to them."
+    ) in text
+
+
+def test_info_rules_follow_the_pages(core, monkeypatch):
+    import utils
+
+    text = page_text(start("info"))
+    assert (
+        f"A share is shown only when at least {MIN_GROUP} people in the group answered the "
+        f"question. On Act, the share who want to keep an agent also needs at least {MIN_GROUP} "
+        "users of that agent in the group."
+    ) in text
+    last = core["year"].max()
+    assert (
+        "The filters work on Monitor, Diagnose and Act. Your choice stays when you switch pages. "
+        f"The country list has the countries with at least {MIN_GROUP} respondents in {last}."
+    ) in text
+    assert (
+        f"The chart shows the {TOP_AGENTS} agents all developers used most, and the agent your "
+        "group keeps best, if it is not among them."
+    ) in text
+    assert (
+        "**Favourable**: favourable or very favourable toward using AI tools, among AI users (in "
+        f"{last}: somewhat or very favourable)."
+    ) in text
+    # distrust: the years that asked the question; the last survey did not
+    asked = core.loc[core["distrust"].notna(), "year"]
+    assert asked.max() < last
+    assert (
+        f"It is only available for {asked.min()}–{asked.max()}, because the {last} survey did not "
+        "ask this question. It asked a different trust question, which Diagnose uses."
+    ) in text
+    assert (
+        f"The {last} survey worded the use and attitude questions differently, so part of the "
+        f"change from {last - 1} to {last} may come from the new wording."
+    ) in text
+    assert (
+        "An empty answer to the question about the next six months counts as not keeping an "
+        "agent, so the shares who want to keep an agent are lower bounds."
+    ) in text
+    assert "They are not a random sample of all developers." in text
+    assert "They do not show what causes what." in text
+    # the GitHub card and chart on Act do show change over time
+    assert (
+        f"Diagnose and the coding agents on Act use one survey year ({last}), so they show no "
+        "change over time."
+    ) in text
+    # the line follows MIN_GROUP where the boundary tests move it
+    monkeypatch.setattr(utils, "MIN_GROUP", MIN_GROUP // 2)
+    moved = page_text(start("info"))
+    assert f"at least {MIN_GROUP // 2} people" in moved
+    assert f"at least {MIN_GROUP // 2} users" in moved
+    assert f"at least {MIN_GROUP // 2} respondents" in moved
+    # the GitHub threshold is GitHub's own, not the dashboard's line
+    assert f"more than {GITHUB_LISTING} pushers" in moved
+
+
+def test_every_number_on_info_comes_from_data(core, data):
+    text = page_text(start("info"))
+    per_year = core.groupby("year").size()
+    first, last = per_year.index.min(), per_year.index.max()
+    periods = sorted(data["gh_topic_world"]["period"].unique())
+    asked = core.loc[core["distrust"].notna(), "year"]
+    # each number on the page, in the phrase that gives it
+    phrases = [
+        f"Stack Overflow Developer Survey, {first}–{last}",
+        "Respondents: " + " · ".join(f"{n:,} ({year})" for year, n in per_year.items()),
+        f"GitHub Innovation Graph, {quarter_label(periods[0])}–{quarter_label(periods[-1])}",
+        f"more than {GITHUB_LISTING} pushers",
+        f"starts in {act_topics_start()}",
+        f"at least {MIN_GROUP} people",
+        f"at least {MIN_GROUP} users",
+        f"at least {MIN_GROUP} respondents in {last}",
+        f"the {TOP_AGENTS} agents",
+        f"available for {asked.min()}–{asked.max()}, because the {last} survey",
+        f"(in {last}: somewhat",
+        f"The {last} survey worded",
+        f"from {last - 1} to {last}",
+        f"one survey year ({last})",
+    ]
+    rest = text
+    for phrase in phrases:
+        assert phrase in rest, phrase
+        rest = rest.replace(phrase, " ")
+    # link targets and licence names are labels, not numbers (as scripts/verify_notebook.py)
+    rest = re.sub(r"\]\([^)]*\)", "]", rest)
+    rest = re.sub(r"ODbL 1\.0|CC0 1\.0", " ", rest)
+    assert re.findall(r".{0,30}\d.{0,30}", rest) == []
+
+
+def test_info_agent_rules_match_act(data, core):
+    # Info's account of Act's coding-agents chart, checked on the chart with plain pandas
+    multi = data["survey_2026_multi"]
+    used = multi[multi["question"] == "agents_used"]
+    users = used["option"].astype(str).value_counts()
+    assert users.iloc[TOP_AGENTS - 1] > users.iloc[TOP_AGENTS]  # no tie at the edge
+    top = set(users.index[:TOP_AGENTS])
+    chart = charts(start("act"))[0]  # Want to keep using, all developers
+    assert set(chart["layout"]["yaxis"]["categoryarray"]) == top
+    # kept: of each agent's users, the share who also chose it for the next six months; those
+    # who left that question empty stay in the base, so the shares are lower bounds
+    admired = multi[multi["question"] == "agents_admired"]["option"].astype(str).value_counts()
+    bars = chart["data"][0]
+    kept = dict(zip(bars["y"], values(bars["x"]), strict=True))
+    assert kept == pytest.approx({agent: admired.get(agent, 0) / users[agent] for agent in top})
+    wanted = set(multi.loc[multi["question"] == "agents_want", "response_id"])
+    assert not set(used["response_id"]) <= wanted
+    # the rows stay all developers' top agents for a group with other favourites (0-4 years of
+    # coding use Replit Agent more than Warp), and the agent a group keeps best joins them when
+    # it is not among them (United States: Pi)
+    usa = {"country": "United States of America"}
+    for group, own_top, extra in ((MID, True, set()), (usa, False, {"Pi"})):
+        ids = set(group_ids(core, group, int(core["year"].max())))
+        mine = used[used["response_id"].isin(ids)]["option"].astype(str).value_counts()
+        liked = multi[(multi["question"] == "agents_admired") & multi["response_id"].isin(ids)]
+        liked = liked["option"].astype(str).value_counts().reindex(mine.index, fill_value=0)
+        best = (liked / mine)[mine >= MIN_GROUP].idxmax()
+        assert (set(mine.index[:TOP_AGENTS]) != top) is own_top
+        assert ({best} - top) == extra
+        rows = charts(start("act", group))[0]["layout"]["yaxis"]["categoryarray"]
+        assert set(rows) == top | {best}

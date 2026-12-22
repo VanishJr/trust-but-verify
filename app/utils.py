@@ -453,6 +453,15 @@ DEFAULT_TOPICS = ["claude-code", "chatgpt"]
 COUNTS = {"Pushers": False, "Per million git pushes": True}
 
 
+def topics_start(topics: pd.DataFrame) -> str:
+    """The first quarter of the GitHub topics chart: the start of the year before the first of
+    TOPICS is listed, as the notebook (the quarters before are all zero)."""
+    listed = topics.loc[topics["topic"].isin(TOPICS) & topics["num_pushers"].gt(0), "period"]
+    year = pd.Period(listed.min(), freq="Q").year - 1
+    periods = sorted(topics["period"].unique())
+    return next(period for period in periods if pd.Period(period, freq="Q").year >= year)
+
+
 def _agent_answers(data: dict[str, pd.DataFrame], group: Group, question: str) -> pd.DataFrame:
     """The group's rows of one coding-agent question in the last survey's multi-select table."""
     core, multi = data["survey_core"], data["survey_2026_multi"]
@@ -496,3 +505,12 @@ def want_left_empty(data: dict[str, pd.DataFrame], group: Group) -> float | None
         return None
     wanted = set(_agent_answers(data, group, "agents_want")["response_id"])
     return len(answered - wanted) / len(answered)
+
+
+# --- Info: where the numbers come from ------------------------------------------------------
+
+REPO_URL = "https://github.com/VanishJr/trust-but-verify"
+NOTEBOOK_URL = f"{REPO_URL}/blob/main/notebooks/analysis.ipynb"
+# GitHub lists a topic for an economy and quarter only when it has more than this many pushers
+# (data/README.md, "Innovation Graph threshold")
+GITHUB_LISTING = 100

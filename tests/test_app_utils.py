@@ -21,6 +21,7 @@ from utils import (
     DEFAULT_TOPICS,
     EVERYONE,
     FILTERS,
+    GITHUB_LISTING,
     NOT_A_STEP,
     PROCESSED,
     STEPS,
@@ -49,6 +50,7 @@ from utils import (
     task_shares,
     tone,
     topic_trend,
+    topics_start,
     trend,
     verify_shares,
     want_left_empty,
@@ -223,6 +225,9 @@ PLOTLY_SETTINGS = {
 }
 # A number format such as ".0%", ":.1f" or ",.0f"
 NUMBER_FORMAT = re.compile(r":?,?(\.\d+)?[%fd]?")
+# Labels that hold digits but are not numbers, as in scripts/verify_notebook.py: link targets
+# and the licence names. A bare URL is checked like any other text.
+NOT_NUMBERS = [r"\]\([^)]*\)", r"\bODbL 1\.0\b", r"\bCC0 1\.0\b"]
 # Calls whose arguments go on screen, and arguments that go on screen in any call
 SCREEN_CALLS = {"title", "header", "subheader", "caption", "markdown", "write", "text", "str"}
 SCREEN_CALLS |= {"info", "warning", "error", "success"}
@@ -248,7 +253,8 @@ def is_number(node: ast.AST) -> bool:
 def typed_numbers() -> list[str]:
     """Every number typed into app/ where the reader would see it: numbers on screen must come
     from data or constants. Strings: any digit, except f-string format specs, Plotly "%{…}"
-    placeholders and settings, number formats, docstrings and data table or column names.
+    placeholders and settings, number formats, docstrings, data table or column names, link
+    targets and the licence names ODbL 1.0 and CC0 1.0.
     Numbers: inside an f-string, a screen call (st.title, st.metric, str, …) or a screen
     argument (text=, title=, category_orders=, …)."""
     found = []
@@ -287,6 +293,8 @@ def typed_numbers() -> list[str]:
                 continue
             if isinstance(node.value, str):
                 text = re.sub(r"%\{[^}]*\}", "", node.value)
+                for label in NOT_NUMBERS:
+                    text = re.sub(label, "", text)
                 typed = (
                     id(node) not in allowed
                     and text not in DATA_NAMES
@@ -320,12 +328,20 @@ label = str(2026)
 name = "share_2026"
 fig.update_layout(xaxis=dict(title="2026"))
 st.metric(label, value, delta_description=2025)
+st.caption("Stack Exchange Inc. [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/).")
+licence = "[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)"
+url = "https://example.org/2026/notebook"
+st.caption("ODbL 1.0; 89,184 respondents")
+st.markdown("[The top 10 agents](https://example.org/agents)")
+st.markdown("[Notebook](https://example.org/2026) from 2023")
+st.caption("CC0 2.0")
 """
 
 
 def test_number_check_catches_typed_numbers(tmp_path, monkeypatch):
     # the check must still fail on a number typed where the reader sees it, and let through
-    # Plotly settings, number formats, docstrings and data names
+    # Plotly settings, number formats, docstrings, data names, links and licence names (a
+    # licence name or a link does not hide a typed number next to it)
     page = tmp_path / "app" / "app_pages" / "demo.py"
     page.parent.mkdir(parents=True)
     page.write_text(DEMO)
@@ -345,6 +361,11 @@ def test_number_check_catches_typed_numbers(tmp_path, monkeypatch):
         "17: 'share_2026'",
         "18: '2026'",
         "19: 2025",
+        "22: 'https://example.org/2026/notebook'",
+        "23: 'ODbL 1.0; 89,184 respondents'",
+        "24: '[The top 10 agents](https://example.org/agents)'",
+        "25: '[Notebook](https://example.org/2026) from 2023'",
+        "26: 'CC0 2.0'",
     ]
 
 
@@ -690,3 +711,22 @@ def test_want_left_empty_keeps_the_100_answer_rule(data, monkeypatch):
     for line, shown in ((n, True), (n + 1, False)):
         monkeypatch.setattr(utils, "MIN_GROUP", line)
         assert (want_left_empty(data, SMALL_COUNTRY) is not None) is shown
+
+
+# --- Info ---------------------------------------------------------------------
+
+
+def test_topics_start(data):
+    # the year before the first of the topics is listed, from its first quarter (as the notebook)
+    topics = data["gh_topic_world"]
+    listed = topics.loc[topics["topic"].isin(TOPICS) & topics["num_pushers"].gt(0), "period"]
+    year = int(listed.min()[:4]) - 1
+    assert topics_start(topics) == f"{year}Q1" == "2022Q1"
+    assert topics_start(topics) > topics["period"].min()
+
+
+def test_github_listing_matches_the_raw_data(raw_root):
+    # GitHub lists a topic for an economy and quarter only above the threshold: the smallest
+    # count in the raw file is one more
+    pushers = pd.read_csv(raw_root / "ig" / "topics.csv", usecols=["num_pushers"])["num_pushers"]
+    assert pushers.min() == GITHUB_LISTING + 1
