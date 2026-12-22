@@ -17,14 +17,17 @@ pg = st.navigation(
     {
         "Monitor": [
             st.Page(
-                "pages/monitor.py", title=MONITOR_TITLE, icon=":material/monitoring:", default=True
+                "app_pages/monitor.py",
+                title=MONITOR_TITLE,
+                icon=":material/monitoring:",
+                default=True,
             )
         ],
         "Diagnose": [
-            st.Page("pages/diagnose.py", title=DIAGNOSE_TITLE, icon=":material/troubleshoot:")
+            st.Page("app_pages/diagnose.py", title=DIAGNOSE_TITLE, icon=":material/troubleshoot:")
         ],
-        "Act": [st.Page("pages/act.py", title=ACT_TITLE, icon=":material/construction:")],
-        "Info": [st.Page("pages/info.py", title=INFO_TITLE, icon=":material/info:")],
+        "Act": [st.Page("app_pages/act.py", title=ACT_TITLE, icon=":material/construction:")],
+        "Info": [st.Page("app_pages/info.py", title=INFO_TITLE, icon=":material/info:")],
     },
     position="top",
 )

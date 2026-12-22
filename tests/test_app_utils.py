@@ -315,12 +315,12 @@ fig.update_layout(xaxis=dict(title="2026"))
 def test_number_check_catches_typed_numbers(tmp_path, monkeypatch):
     # the check must still fail on a number typed where the reader sees it, and let through
     # Plotly settings, number formats, docstrings and data names
-    page = tmp_path / "app" / "pages" / "demo.py"
+    page = tmp_path / "app" / "app_pages" / "demo.py"
     page.parent.mkdir(parents=True)
     page.write_text(DEMO)
     monkeypatch.setattr(sys.modules[__name__], "APP", tmp_path / "app")
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
-    flagged = [line.removeprefix("app/pages/demo.py:") for line in typed_numbers()]
+    flagged = [line.removeprefix("app/app_pages/demo.py:") for line in typed_numbers()]
     assert flagged == [
         "10: 'Use rose to 83% in 2026'",
         "11: 2025",

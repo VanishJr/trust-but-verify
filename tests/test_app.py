@@ -48,7 +48,7 @@ def start(page: str | None = None, group: Group | None = None) -> AppTest:
     """Run the app, go to a page (default: the first one) and choose a group in the sidebar."""
     at = AppTest.from_file(str(APP)).run(timeout=60)
     if page is not None:
-        at.switch_page(f"pages/{page}.py").run(timeout=60)
+        at.switch_page(f"app_pages/{page}.py").run(timeout=60)
     for key, value in (group or {}).items():
         at.selectbox(key=WIDGET_KEYS[key]).select(value).run(timeout=60)
     return at
@@ -72,8 +72,7 @@ def values(array) -> list:
 
 
 def test_navigation(monkeypatch):
-    # With the pages in pages/, AppTest runs the entry file only on its first run, so the
-    # navigation is read from that run through a spy on st.navigation
+    # The navigation is read from the first run through a spy on st.navigation
     seen = {}
     navigation = st.navigation
 
@@ -90,6 +89,19 @@ def test_navigation(monkeypatch):
     # Monitor is the default page (empty url path)
     assert [page.url_path for page in pages] == ["", "diagnose", "act", "info"]
     assert seen["position"] == "top"
+
+
+def test_no_pages_folder_next_to_the_entry_file():
+    # Streamlit treats a folder named pages/ next to the entry file as its older multipage
+    # app: on a freshly started server, a direct link to a page then opened without the top
+    # navigation. The pages live in app_pages/.
+    assert not (APP.parent / "pages").exists()
+    assert sorted(p.name for p in (APP.parent / "app_pages").glob("*.py")) == [
+        "act.py",
+        "diagnose.py",
+        "info.py",
+        "monitor.py",
+    ]
 
 
 def test_pages_have_question_titles():
@@ -126,11 +138,11 @@ def test_sidebar_caption_for_a_group(core):
 
 def test_filters_survive_info_and_back():
     at = start(group={"exp_band": "0-4"})
-    at.switch_page("pages/diagnose.py").run(timeout=60)
+    at.switch_page("app_pages/diagnose.py").run(timeout=60)
     assert at.selectbox(key=WIDGET_KEYS["exp_band"]).value == "0-4"
-    at.switch_page("pages/info.py").run(timeout=60)
+    at.switch_page("app_pages/info.py").run(timeout=60)
     assert len(at.sidebar.selectbox) == 0
-    at.switch_page("pages/monitor.py").run(timeout=60)
+    at.switch_page("app_pages/monitor.py").run(timeout=60)
     assert at.selectbox(key=WIDGET_KEYS["exp_band"]).value == "0-4"
     assert at.sidebar.caption[0].value.startswith("0-4 years of coding. Respondents in 2026:")
 
