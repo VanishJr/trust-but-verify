@@ -35,6 +35,7 @@ from utils import (
     avoid_shares,
     by_band,
     by_country,
+    counted,
     delta,
     filter_options,
     group_ids,
@@ -44,6 +45,7 @@ from utils import (
     pct,
     pts,
     quarter_label,
+    role_missing,
     sentence,
     series_colours,
     side_by_side,
@@ -88,10 +90,38 @@ def test_filter_options(core):
         "65+",
     ]
     latest = core[core["year"] == core["year"].max()]
-    assert options["role"] == ["All roles", *sorted(latest["role"].dropna().unique())]
+    # roles and countries need MIN_GROUP respondents in the last year, the year Diagnose and Act
+    # use; a smaller one would show only dashes there
+    roles = latest["role"].value_counts()
+    assert options["role"] == ["All roles", *sorted(roles[roles >= MIN_GROUP].index)]
+    assert len(options["role"]) == 35 and "Marketing/Sales professional" not in options["role"]
     counts = latest["country"].value_counts()
     assert options["country"] == ["All countries", *sorted(counts[counts >= MIN_GROUP].index)]
     assert len(options["country"]) == 40 and "Indonesia" in options["country"]
+    # the test groups can be chosen in the sidebar
+    for group in (MID, SMALL, EMPTY, RENAMED, SMALL_COUNTRY):
+        assert all(value in options[key] for key, value in group.items())
+
+
+def test_role_names_that_differ_only_in_capitals_are_one_role(core):
+    # earlier surveys wrote these two role names with other capitals
+    every = [2023, 2024, 2025, 2026]
+    for role, years in [
+        ("Senior executive (C-suite, VP, etc.)", every),
+        ("Hardware engineer", [2023, 2024, 2026]),
+    ]:
+        same = core["role"].str.casefold().eq(role.casefold()).fillna(False).astype(bool)
+        mine = in_group(core, {"role": role})
+        assert mine.tolist() == same.tolist() and core.loc[mine, "role"].nunique() == 2
+        assert sorted(core.loc[mine, "year"].unique()) == years
+        missing = [year for year in every if role_missing(core, {"role": role}, year)]
+        assert missing == [year for year in every if year not in years]
+
+
+def test_counted():
+    assert counted(1, "answer") == "1 answer"
+    assert counted(0, "answer") == "0 answers"
+    assert counted(1234, "answer") == "1,234 answers"
 
 
 def test_in_group_and_group_ids(core):

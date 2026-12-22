@@ -7,13 +7,16 @@ the same measure (over time, by group, by country).
 import plotly.express as px
 import streamlit as st
 
-from trust_but_verify.metrics import MIN_GROUP
 from trust_but_verify.palette import BLUE, GREY, GREY_TEXT, LIGHT_BLUE, LIGHT_GREY
+
+# MIN_GROUP from utils, as on Act and Info: the boundary tests that move it then move these
+# texts too
 from utils import (
     ALL_DEVELOPERS,
     FILTERS,
     MEASURE_TITLES,
     MEASURES,
+    MIN_GROUP,
     MONITOR_TITLE,
     WORSE,
     YOUR_GROUP,
@@ -223,8 +226,13 @@ with tab_group:
         fig.update_xaxes(visible=False)
         fig.update_yaxes(title=None, showgrid=False, type="category")
         st.plotly_chart(fig, width="stretch")
-        if breakdown in group and not bars["in_group"].any():
-            st.caption(f"No bar for {group[breakdown]}: fewer than {MIN_GROUP} answers in {last}.")
+        # every band without a bar, the group's own band too
+        bands = [str(band) for band in core[breakdown].cat.categories]
+        left_out = [band for band in bands if band not in set(bars["band"])]
+        if left_out:
+            st.caption(
+                f"No bar for {', '.join(left_out)}: fewer than {MIN_GROUP} answers in {last}."
+            )
 
 with tab_country:
     others = {key: value for key, value in group.items() if key != "country"}

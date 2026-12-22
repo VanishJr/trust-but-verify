@@ -58,14 +58,14 @@ def load_data() -> dict[str, pd.DataFrame]:
 
 def filter_options(core: pd.DataFrame) -> dict[str, list[str]]:
     """Choices for each filter, "All ..." first. Roles and countries come from the last survey
-    year, the year the 2026-only pages use; countries need at least MIN_GROUP respondents there."""
+    year, the year the 2026-only pages use, and need at least MIN_GROUP respondents there."""
     latest = core[core["year"] == core["year"].max()]
-    counts = latest["country"].value_counts()
+    roles, countries = latest["role"].value_counts(), latest["country"].value_counts()
     choices = {
         "exp_band": [str(band) for band in core["exp_band"].cat.categories],
         "age_band": [str(band) for band in core["age_band"].cat.categories],
-        "role": sorted(latest["role"].dropna().unique()),
-        "country": sorted(counts[counts >= MIN_GROUP].index),
+        "role": sorted(roles[roles >= MIN_GROUP].index),
+        "country": sorted(countries[countries >= MIN_GROUP].index),
     }
     return {key: [EVERYONE[key], *choices[key]] for key in FILTERS}
 
@@ -93,11 +93,21 @@ def sidebar_filters(core: pd.DataFrame) -> Group:
     return group
 
 
+def _same_role(roles: pd.Series, role: str) -> np.ndarray:
+    """True where `roles` holds `role`; earlier surveys wrote some role names with other
+    capitals ("Senior Executive (C-Suite, VP, etc.)"), which are the same role."""
+    names = [name for name in roles.dropna().unique() if name.casefold() == role.casefold()]
+    return roles.isin(names).to_numpy(dtype=bool, na_value=False)
+
+
 def in_group(df: pd.DataFrame, group: Group) -> pd.Series:
     """True for the rows of `df` that belong to the group (a missing value is not in it)."""
     mask = np.ones(len(df), dtype=bool)
     for key, value in group.items():
-        mask &= (df[key] == value).to_numpy(dtype=bool, na_value=False)
+        if key == "role":
+            mask &= _same_role(df[key], value)
+        else:
+            mask &= (df[key] == value).to_numpy(dtype=bool, na_value=False)
     return pd.Series(mask, index=df.index)
 
 
@@ -119,6 +129,11 @@ def group_label(group: Group) -> str:
         "country": "{}",
     }
     return "; ".join(words[key].format(group[key]) for key in FILTERS if key in group)
+
+
+def counted(n: int, noun: str) -> str:
+    """A count with its noun: "1 answer", "1,234 answers"."""
+    return f"{n:,} {noun}" if n == 1 else f"{n:,} {noun}s"
 
 
 def sentence(text: str) -> str:
@@ -229,7 +244,7 @@ def role_missing(core: pd.DataFrame, group: Group, year: int) -> bool:
     """True when the group's role name was not used in the `year` survey (roles were renamed
     over the years; the role list holds the last year's names)."""
     role = group.get("role")
-    return role is not None and not core.loc[core["year"] == year, "role"].eq(role).any()
+    return role is not None and not _same_role(core.loc[core["year"] == year, "role"], role).any()
 
 
 def why_missing(core: pd.DataFrame, measure: str, group: Group, years: list[int]) -> str:

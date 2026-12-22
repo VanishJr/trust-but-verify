@@ -8,17 +8,20 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from trust_but_verify.metrics import MIN_GROUP
+# MIN_GROUP from utils, as on Act and Info: the boundary tests that move it then move these
+# texts too
 from utils import (
     ALL_DEVELOPERS,
     ALL_LEVELS,
     AVOID_LABELS,
     DIAGNOSE_TITLE,
+    MIN_GROUP,
     TASK_MEASURES,
     TRUST_LEVELS,
     YOUR_GROUP,
     Group,
     avoid_shares,
+    counted,
     delta,
     group_label,
     load_data,
@@ -60,8 +63,8 @@ def share(frame: pd.DataFrame, column: str, key: str) -> float | None:
 
 def too_few(n: int, where: str = "") -> str:
     return (
-        f"No bars: your group ({label}) has {n:,} answers{where}, fewer than {MIN_GROUP}. "
-        "Only all developers are shown."
+        f"No bars: your group ({label}) has {counted(n, 'answer')}{where}, fewer than "
+        f"{MIN_GROUP}. Only all developers are shown."
     )
 
 

@@ -75,6 +75,21 @@ most = None if mine.empty else mine.iloc[0]  # most users first
 keepers = mine.dropna(subset=["kept"])
 best = None if keepers.empty else keepers.loc[keepers["kept"].idxmax()]
 in_your_group = " in your group" if group else ""
+# the second agent in each card's help, so a near tie does not read as a clear winner
+runner_up_used = runner_up_kept = ""
+if len(mine) > 1:
+    first, second = mine.iloc[0], mine.iloc[1]
+    runner_up_used = (
+        f" {first['agent']}: {first['users']:,} users. Next: {second['agent']}, "
+        f"{second['users']:,} users ({pct(second['used'])})."
+    )
+if len(keepers) > 1:
+    ranked = keepers.sort_values("kept", ascending=False, kind="stable")
+    first, second = ranked.iloc[0], ranked.iloc[1]
+    runner_up_kept = (
+        f" {first['agent']}: {pct(first['kept'])} of {first['users']:,} users. Next: "
+        f"{second['agent']}, {pct(second['kept'])} of {second['users']:,} users."
+    )
 few = f"Fewer than {MIN_GROUP} answers ({n:,})."
 # the same agent among all developers, for comparison; this short text fits beside the delta
 all_developers = everyone.set_index("agent")
@@ -102,7 +117,7 @@ else:
         border=True,
         height="stretch",
         help=f"The agent with the most users in the past year, among the {n:,}{in_your_group} "
-        f"who answered the question.{compare}",
+        f"who answered the question.{runner_up_used}{compare}",
     )
 if best is None:
     if n < MIN_GROUP:
@@ -126,7 +141,7 @@ else:
         height="stretch",
         help="The agent whose users most often also want to use it in the next six months, "
         f"among agents with at least {MIN_GROUP} users{in_your_group}. An empty answer counts "
-        "as not keeping, so the share is a lower bound."
+        f"as not keeping, so the share is a lower bound.{runner_up_kept}"
         + (" All: the same share among all developers." if group else ""),
     )
 

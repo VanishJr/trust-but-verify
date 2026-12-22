@@ -1,3 +1,4 @@
+import ast
 import base64
 import json
 import re
@@ -126,6 +127,15 @@ def test_no_pages_folder_next_to_the_entry_file():
         "info.py",
         "monitor.py",
     ]
+
+
+def test_pages_take_min_group_from_utils():
+    # the boundary tests move utils.MIN_GROUP; a page that imports it from the package would
+    # keep its texts at the old line
+    for path in (APP.parent / "app_pages").glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom) and node.module != "utils":
+                assert "MIN_GROUP" not in [alias.name for alias in node.names], path.name
 
 
 def test_pages_have_question_titles():
@@ -265,6 +275,44 @@ def test_monitor_charts_follow_the_switches(core):
             shares = {band: share for band, (share, _) in got.items()}
             assert shares == pytest.approx(dict(zip(want["band"], want["share"], strict=True)))
             assert bars["layout"]["title"]["text"].endswith(f", {latest_year(core, measure)}")
+
+
+def test_monitor_names_every_band_left_out(core):
+    # a band under 100 answers has no bar; the note names every such band, the group's own too
+    last = latest_year(core, "use")
+    seen = {}
+    for name, group, breakdown in [
+        ("everyone by age", {}, "age_band"),
+        ("Germany by years", GERMANY, "exp_band"),
+        ("Germany 0-4 by years", {**GERMANY, **MID}, "exp_band"),
+        ("0-4 by age", MID, "age_band"),
+    ]:
+        at = start("monitor", group)
+        at.segmented_control(key="breakdown").set_value(FILTERS[breakdown]).run(timeout=60)
+        shown = set(by_band(core, "use", breakdown, group)["band"])
+        seen[name] = [str(b) for b in core[breakdown].cat.categories if str(b) not in shown]
+        notes = [caption.value for caption in at.tabs[1].caption]
+        if seen[name]:
+            left_out = ", ".join(seen[name])
+            assert notes == [f"No bar for {left_out}: fewer than {MIN_GROUP} answers in {last}."]
+        else:
+            assert notes == []
+    assert seen["everyone by age"] == [] and seen["Germany by years"] == ["0-4"]
+    assert seen["0-4 by age"] == ["45-54", "55-64", "65+"]
+
+
+def test_monitor_for_a_role_whose_capitals_changed(core):
+    # "Senior Executive (C-Suite, VP, etc.)" in 2023 and 2024 is the same role
+    role = "Senior executive (C-suite, VP, etc.)"
+    at = start("monitor", {"role": role})
+    assert not at.exception
+    rows = core[core["role"].str.casefold().eq(role.casefold()).fillna(False).astype(bool)]
+    answered = rows.dropna(subset=["ai_user"]).groupby("year").size()
+    years = answered[answered >= MIN_GROUP].index.tolist()
+    assert 2023 in years
+    lines = {trace["name"]: trace for trace in charts(at)[0]["data"]}
+    assert values(lines[YOUR_GROUP]["x"]) == years
+    assert not any("role name" in caption.value for caption in at.tabs[0].caption)
 
 
 def test_monitor_names_missing_years():
@@ -552,7 +600,17 @@ def test_diagnose_card_at_the_100_answer_line(data, monkeypatch):
     monkeypatch.setattr(utils, "MIN_GROUP", n)
     assert start("diagnose", SMALL_COUNTRY).metric[0].value != "—"
     monkeypatch.setattr(utils, "MIN_GROUP", n + 1)
-    assert start("diagnose", SMALL_COUNTRY).metric[0].value == "—"
+    card = start("diagnose", SMALL_COUNTRY).metric[0]
+    assert card.value == "—" and card.help == f"Fewer than {n + 1} answers ({n:,})."
+
+
+def test_diagnose_note_for_one_answer():
+    # Indonesia: one respondent at this trust level answered the steps question
+    at = start("diagnose", SMALL_COUNTRY)
+    level = TRUST_LEVELS["I do not trust it for most work tasks"]
+    at.selectbox(key="trust_level").select(level).run(timeout=60)
+    note = at.tabs[1].warning[0].value
+    assert "has 1 answer at this trust level, fewer than" in note
 
 
 # --- Act ----------------------------------------------------------------------
@@ -660,6 +718,28 @@ def test_act_cards_for_a_group(data):
         assert f"at least {MIN_GROUP} users in your group" in kept.help
         assert [(colour(m), direction(m)) for m in (used, kept)] == [("GRAY", "NONE")] * 2
     assert pct(shares.loc["Open Code", "kept"]) != pct(everyone["kept"].max())
+
+
+def test_act_cards_name_the_runner_up(data):
+    # a near tie must not read as a clear winner (Germany: 678 users against 676)
+    for group in ({}, GERMANY, MID):
+        mine, _ = agent_shares(data, group)
+        used, kept = start("act", group).metric[:2]
+        top, nxt = mine.iloc[0], mine.iloc[1]
+        assert used.value == top["agent"]
+        assert (
+            f"{top['agent']}: {top['users']:,} users. Next: {nxt['agent']}, "
+            f"{nxt['users']:,} users ({pct(nxt['used'])})."
+        ) in used.help
+        keepers = mine.dropna(subset=["kept"]).sort_values("kept", ascending=False, kind="stable")
+        best, second = keepers.iloc[0], keepers.iloc[1]
+        assert kept.value == best["agent"]
+        assert (
+            f"{best['agent']}: {pct(best['kept'])} of {best['users']:,} users. Next: "
+            f"{second['agent']}, {pct(second['kept'])} of {second['users']:,} users."
+        ) in kept.help
+    mine, _ = agent_shares(data, GERMANY)
+    assert mine["users"].iloc[0] - mine["users"].iloc[1] == 2
 
 
 def test_act_caption():
@@ -1148,7 +1228,8 @@ def test_info_rules_follow_the_pages(core, monkeypatch):
     last = core["year"].max()
     assert (
         "The filters work on Monitor, Diagnose and Act. Your choice stays when you switch pages. "
-        f"The country list has the countries with at least {MIN_GROUP} respondents in {last}."
+        f"The role and country lists have the roles and countries with at least {MIN_GROUP} "
+        f"respondents in {last}."
     ) in text
     assert (
         f"The chart shows the {TOP_AGENTS} agents all developers used most, and the agent your "
