@@ -14,16 +14,22 @@ from streamlit.testing.v1 import AppTest
 from trust_but_verify.metrics import MIN_GROUP
 from trust_but_verify.palette import BLUE, GREY, ORANGE
 from utils import (
+    AGENT_MEASURES,
     ALL_DEVELOPERS,
     AVOID_LABELS,
+    COUNTS,
+    DEFAULT_TOPICS,
     EVERYONE,
     FILTERS,
     NOT_A_STEP,
     PROCESSED,
     STEPS,
     TASKS,
+    TOP_AGENTS,
+    TOPICS,
     TRUST_LEVELS,
     YOUR_GROUP,
+    agent_shares,
     answers,
     avoid_shares,
     by_band,
@@ -45,14 +51,17 @@ from utils import (
     topic_trend,
     trend,
     verify_shares,
+    want_left_empty,
     why_missing,
 )
 from verify_notebook import (
+    AI_TOPICS,
     _q1_values,
     _q2_values,
     _q3_values,
     _q4_values,
     _q5_values,
+    _q6_values,
     _q7_values,
     _q8_values,
     _q10_values,
@@ -266,7 +275,8 @@ def typed_numbers() -> list[str]:
                 args = node.args[1:3] if name == "metric" else node.args
                 if name in SCREEN_CALLS or name == "metric":
                     shown += args
-                screen_args = SCREEN_ARGS | ({"value", "delta"} if name == "metric" else set())
+                metric_args = {"value", "delta", "delta_description"}
+                screen_args = SCREEN_ARGS | (metric_args if name == "metric" else set())
                 shown += [kw.value for kw in node.keywords if kw.arg in screen_args]
             if isinstance(node, (ast.Module, ast.AsyncFunctionDef, ast.FunctionDef, ast.ClassDef)):
                 if ast.get_docstring(node, clean=False) is not None:
@@ -309,6 +319,7 @@ px.bar(df, category_orders={"year": [2023, 2024]})
 label = str(2026)
 name = "share_2026"
 fig.update_layout(xaxis=dict(title="2026"))
+st.metric(label, value, delta_description=2025)
 """
 
 
@@ -333,6 +344,7 @@ def test_number_check_catches_typed_numbers(tmp_path, monkeypatch):
         "16: 2026",
         "17: 'share_2026'",
         "18: '2026'",
+        "19: 2025",
     ]
 
 
@@ -558,3 +570,123 @@ def test_diagnose_shares_keep_the_100_answer_rule(data, monkeypatch):
         monkeypatch.setattr(utils, "MIN_GROUP", line)
         tasks = task_shares(data, SMALL_COUNTRY, "useful")["task"].tolist()
         assert ("Implementation" in tasks) is shown
+
+
+# --- Act ----------------------------------------------------------------------
+
+
+def plain_agents(data, ids=None):
+    """Users of each coding agent, those who answered the question and those who also want to
+    keep each agent, in plain pandas (ids: the group's response ids; None: everyone)."""
+    multi = data["survey_2026_multi"]
+    if ids is not None:
+        multi = multi[multi["response_id"].isin(ids)]
+    used = multi[multi["question"] == "agents_used"]
+    admired = multi[multi["question"] == "agents_admired"]
+    users = used["option"].astype(str).value_counts()
+    keepers = admired["option"].astype(str).value_counts().reindex(users.index, fill_value=0)
+    return users, keepers, used["response_id"].nunique()
+
+
+def test_act_constants():
+    assert set(TOPICS) == set(AI_TOPICS) and set(DEFAULT_TOPICS) <= set(TOPICS)
+    assert list(AGENT_MEASURES.values()) == ["used", "kept"]
+    assert list(COUNTS.values()) == [False, True] and TOP_AGENTS == 10
+
+
+def test_agent_shares_equal_notebook(data, nb_data):
+    q6 = _q6_values(nb_data)
+    every, n = agent_shares(data, {})
+    used = data["survey_2026_multi"].query("question == 'agents_used'")
+    assert len(every) == q6["total"] and n == used["response_id"].nunique()
+    # a kept share only for agents with 100+ users, as the notebook shows them
+    shown = every[every["kept"].notna()]
+    assert len(shown) == q6["shown"] and shown["users"].min() == q6["smallest n"]
+    assert (shown["users"] >= MIN_GROUP).all()
+    assert every.loc[every["kept"].isna(), "users"].lt(MIN_GROUP).all()
+    # most used first; agents with as many users by name (Kavia AI and Syntropy have 63 each)
+    assert every["users"].is_monotonic_decreasing
+    ranked = every.assign(minus=-every["users"]).sort_values(["minus", "agent"])["agent"]
+    assert every["agent"].tolist() == ranked.tolist()
+    for rank in (1, 2, 3, 4):
+        row = every.iloc[rank - 1]
+        assert row["used"] == pytest.approx(q6[f"used {rank}"])
+        assert row["kept"] == pytest.approx(q6[f"kept {rank}"])
+
+
+def test_agent_shares_for_a_group(data, core):
+    novices = core.loc[(core["year"] == 2026) & (core["exp_band"] == "0-4"), "response_id"]
+    users, keepers, n = plain_agents(data, set(novices))
+    mine, n_mine = agent_shares(data, MID)
+    assert n_mine == n == 752
+    # every agent of the question, also those nobody in the group used
+    every, _ = agent_shares(data, {})
+    assert set(mine["agent"]) == set(every["agent"])
+    users = users.reindex(mine["agent"], fill_value=0)
+    mine = mine.set_index("agent")
+    assert mine["users"].to_dict() == users.to_dict()
+    assert mine["used"].to_dict() == pytest.approx((users / n).to_dict())
+    # kept only where the agent has 100+ users in the group
+    big = users[users >= MIN_GROUP].index
+    assert mine["kept"].dropna().index.sort_values().tolist() == big.sort_values().tolist()
+    want = (keepers.reindex(big) / users[big]).to_dict()
+    assert mine["kept"].dropna().to_dict() == pytest.approx(want)
+    # GitHub Copilot is the most used in the group (64.2% against Claude Code's 63.2%)
+    assert mine["used"].idxmax() == "GitHub Copilot"
+    # JetBrains AI has 98 users in the group: a used share, no kept share
+    assert mine.loc["JetBrains AI", "users"] == 98 and pd.isna(mine.loc["JetBrains AI", "kept"])
+
+
+def test_agent_shares_for_small_groups(data):
+    # Indonesia: 51 answered the question; EMPTY: nobody
+    for group in (SMALL_COUNTRY, EMPTY):
+        mine, n = agent_shares(data, group)
+        assert mine.empty and list(mine.columns) == ["agent", "users", "used", "kept"]
+        assert n < MIN_GROUP
+    assert agent_shares(data, SMALL_COUNTRY)[1] > 0 and agent_shares(data, EMPTY)[1] == 0
+    # Denmark: 102 answered, so used shares; no agent has 100 users, so no kept share
+    mine, n = agent_shares(data, {"country": "Denmark"})
+    assert n >= MIN_GROUP and mine["used"].notna().all() and mine["kept"].isna().all()
+    # an agent nobody in Denmark used is listed with 0 users and a used share of 0
+    every, _ = agent_shares(data, {})
+    assert set(mine["agent"]) == set(every["agent"])
+    unused = mine[mine["users"] == 0]
+    assert len(unused) == 15 and unused["used"].eq(0).all()
+
+
+def test_agent_shares_keep_the_100_rules(data, monkeypatch):
+    # used shares need 100 answers (Indonesia: 51); kept shares need 100 users of the agent
+    # (JetBrains AI: 98 in 0-4 years of coding). Shown at the count, hidden one above it.
+    import utils
+
+    for line, shown in ((51, True), (52, False)):
+        monkeypatch.setattr(utils, "MIN_GROUP", line)
+        assert (not agent_shares(data, SMALL_COUNTRY)[0].empty) is shown
+    for line, shown in ((98, True), (99, False)):
+        monkeypatch.setattr(utils, "MIN_GROUP", line)
+        kept = agent_shares(data, MID)[0].set_index("agent")["kept"]
+        assert pd.notna(kept["JetBrains AI"]) is shown
+
+
+def test_want_left_empty(data, nb_data, core):
+    multi = data["survey_2026_multi"]
+    answered = set(multi.query("question == 'agents_used'")["response_id"])
+    wanted = set(multi.query("question == 'agents_want'")["response_id"])
+    everyone = want_left_empty(data, {})
+    assert everyone == pytest.approx(len(answered - wanted) / len(answered))
+    assert everyone == pytest.approx(_q6_values(nb_data)["want left empty"])
+    novices = set(core.loc[(core["year"] == 2026) & (core["exp_band"] == "0-4"), "response_id"])
+    mine = answered & novices
+    assert want_left_empty(data, MID) == pytest.approx(len(mine - wanted) / len(mine))
+    # fewer than 100 answered: no share
+    assert want_left_empty(data, SMALL_COUNTRY) is None and want_left_empty(data, EMPTY) is None
+
+
+def test_want_left_empty_keeps_the_100_answer_rule(data, monkeypatch):
+    # move the line to Indonesia's 51 answers: a share at 51, none at 52
+    import utils
+
+    _, n = agent_shares(data, SMALL_COUNTRY)
+    for line, shown in ((n, True), (n + 1, False)):
+        monkeypatch.setattr(utils, "MIN_GROUP", line)
+        assert (want_left_empty(data, SMALL_COUNTRY) is not None) is shown

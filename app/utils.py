@@ -437,3 +437,62 @@ def task_shares(
         out.append({"task": name, "n": len(answers), "share": share})
     out = pd.DataFrame(out)
     return out[out["n"] >= min_n].reset_index(drop=True)
+
+
+# --- Act: coding agents kept, and AI topics on GitHub ---------------------------------------
+# Coding agents: asked in the last survey year only. Definitions as in the notebook (Q6): used =
+# the agent's users among those who answered the question; kept = its users who also want to
+# use it in the next six months ("admired" in the survey). GitHub topics: all of public GitHub,
+# so the filters do not apply (Q10).
+
+AGENT_MEASURES = {"Used": "used", "Want to keep using": "kept"}
+# the chart shows the agents all developers used most
+TOP_AGENTS = 10
+TOPICS = ["chatgpt", "llm", "mcp", "ai-agents", "claude-code"]
+DEFAULT_TOPICS = ["claude-code", "chatgpt"]
+COUNTS = {"Pushers": False, "Per million git pushes": True}
+
+
+def _agent_answers(data: dict[str, pd.DataFrame], group: Group, question: str) -> pd.DataFrame:
+    """The group's rows of one coding-agent question in the last survey's multi-select table."""
+    core, multi = data["survey_core"], data["survey_2026_multi"]
+    ids = group_ids(core, group, int(core["year"].max()))
+    return multi[(multi["question"] == question) & multi["response_id"].isin(ids)]
+
+
+def agent_shares(data: dict[str, pd.DataFrame], group: Group) -> tuple[pd.DataFrame, int]:
+    """Per coding agent of the question (columns agent, users, used, kept), most users first:
+    its users in the group; used, the share who used it among the group's members who answered
+    the question; kept, the share of its users who want to keep using it. Also how many in the
+    group answered. Empty when fewer than MIN_GROUP answered; kept is missing for an agent with
+    fewer than MIN_GROUP users in the group (its own base)."""
+    used = _agent_answers(data, group, "agents_used")
+    admired = _agent_answers(data, group, "agents_admired")
+    n = used["response_id"].nunique()
+    if n < MIN_GROUP:
+        return pd.DataFrame(columns=["agent", "users", "used", "kept"]), n
+    # every agent of the question, also those nobody in the group used
+    every = data["survey_2026_multi"].query("question == 'agents_used'")["option"].astype(str)
+    users = used["option"].astype(str).value_counts().reindex(every.unique(), fill_value=0)
+    keepers = admired["option"].astype(str).value_counts().reindex(users.index, fill_value=0)
+    out = pd.DataFrame(
+        {
+            "agent": users.index,
+            "users": users.to_numpy(),
+            "used": (users / n).to_numpy(),
+            "kept": (keepers / users).where(users >= MIN_GROUP).to_numpy(),
+        }
+    )
+    out = out.sort_values(["users", "agent"], ascending=[False, True], kind="stable")
+    return out.reset_index(drop=True), n
+
+
+def want_left_empty(data: dict[str, pd.DataFrame], group: Group) -> float | None:
+    """Share of the group's members who answered the coding-agents question and left the
+    want-to-use question empty (they count as keeping no agent); None when fewer than
+    MIN_GROUP answered."""
+    answered = set(_agent_answers(data, group, "agents_used")["response_id"])
+    if len(answered) < MIN_GROUP:
+        return None
+    wanted = set(_agent_answers(data, group, "agents_want")["response_id"])
+    return len(answered - wanted) / len(answered)

@@ -3,18 +3,23 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
 import streamlit as st
 from groups import EMPTY, MID, RENAMED, SMALL, SMALL_COUNTRY
 from streamlit.proto.Metric_pb2 import Metric
 from streamlit.testing.v1 import AppTest
 
-from trust_but_verify.palette import BLUE, GREY
+from trust_but_verify.metrics import MIN_GROUP
+from trust_but_verify.palette import BLUE, GREY, GREY_TEXT
 from utils import (
     ACT_TITLE,
+    AGENT_MEASURES,
     ALL_DEVELOPERS,
     ALL_LEVELS,
     AVOID_LABELS,
+    COUNTS,
+    DEFAULT_TOPICS,
     DIAGNOSE_TITLE,
     EVERYONE,
     FILTERS,
@@ -23,10 +28,13 @@ from utils import (
     MEASURES,
     MONITOR_TITLE,
     TASK_MEASURES,
+    TOP_AGENTS,
+    TOPICS,
     TRUST_LEVELS,
     WIDGET_KEYS,
     YOUR_GROUP,
     Group,
+    agent_shares,
     avoid_shares,
     by_band,
     by_country,
@@ -35,13 +43,16 @@ from utils import (
     latest_year,
     pct,
     pts,
+    quarter_label,
     task_shares,
     topic_trend,
     trend,
     verify_shares,
+    want_left_empty,
 )
 
 APP = Path(__file__).resolve().parents[1] / "app" / "streamlit_app.py"
+GERMANY = {"country": "Germany"}
 
 
 def start(page: str | None = None, group: Group | None = None) -> AppTest:
@@ -57,6 +68,11 @@ def start(page: str | None = None, group: Group | None = None) -> AppTest:
 def colour(metric) -> str:
     """The colour Streamlit gives a card's delta and sparkline."""
     return Metric.MetricColor.Name(metric.proto.color)
+
+
+def direction(metric) -> str:
+    """The arrow Streamlit draws next to a card's delta."""
+    return Metric.MetricDirection.Name(metric.proto.direction)
 
 
 def charts(at: AppTest) -> list[dict]:
@@ -529,3 +545,410 @@ def test_diagnose_card_at_the_100_answer_line(data, monkeypatch):
     assert start("diagnose", SMALL_COUNTRY).metric[0].value != "—"
     monkeypatch.setattr(utils, "MIN_GROUP", n + 1)
     assert start("diagnose", SMALL_COUNTRY).metric[0].value == "—"
+
+
+# --- Act ----------------------------------------------------------------------
+
+AGENT_TITLES = {
+    "used": "Share who used each coding agent",
+    "kept": "Share of each agent's users who want to keep using it",
+}
+TOPICS_NOTE = "Public GitHub, world total; the sidebar filters do not apply"
+NOTE = f"fewer than {MIN_GROUP} users in your group"
+
+
+def most_used(data) -> list[str]:
+    """The agents all developers used most (the chart's rows, before any extra one)."""
+    return agent_shares(data, {})[0].head(TOP_AGENTS)["agent"].tolist()
+
+
+def ai_agents(data) -> tuple[pd.Series, str, str]:
+    """ai-agents pushers by quarter, the last quarter and the same quarter a year before."""
+    pushers = topic_trend(
+        data["gh_topic_world"], data["gh_economy_quarter"], ["ai-agents"], per_million=False
+    ).set_index("period")["value"]
+    last = pushers.index[-1]
+    return pushers, last, str(pd.Period(last, freq="Q") - 4)
+
+
+def measure_switch(at: AppTest, measure: str) -> dict:
+    """Set the Coding agents switch and return the agents chart."""
+    name = next(k for k, v in AGENT_MEASURES.items() if v == measure)
+    at.segmented_control(key="agent_measure").set_value(name).run(timeout=60)
+    assert not at.exception
+    return charts(at)[0]
+
+
+def test_act_cards_for_everyone(data):
+    at = start("act")
+    assert not at.exception
+    used, kept, pushers = at.metric
+    everyone, n_all = agent_shares(data, {})
+    top = everyone.iloc[0]
+    assert used.label == "Most used coding agent" and used.value == top["agent"] == "Claude Code"
+    assert used.delta == f"{pct(top['used'])} used it" and not used.proto.delta_description
+    assert f"among the {n_all:,} who answered the question" in used.help
+    best = everyone.loc[everyone["kept"].idxmax()]
+    assert kept.label == f"Kept best (agents with {MIN_GROUP}+ users)"
+    assert kept.value == best["agent"] and kept.delta == f"{pct(best['kept'])} want to keep it"
+    assert kept.help.startswith("The agent whose users most often also want to use it")
+    assert not kept.proto.delta_description and "All:" not in used.help + kept.help
+    # the agent cards are neutral: grey, no arrow
+    assert [(colour(m), direction(m)) for m in (used, kept)] == [("GRAY", "NONE")] * 2
+
+
+def test_act_github_card(data):
+    at = start("act")
+    pushers = at.metric[2]
+    series, last, before = ai_agents(data)
+    assert pushers.label == f"ai-agents, {quarter_label(last)}"
+    assert pushers.value == f"{series[last]:,.0f}"
+    assert pushers.delta == f"×{series[last] / series[before]:.0f} vs {quarter_label(before)}"
+    # all of GitHub is context, not your group: grey, as Monitor's claude-code card
+    assert (colour(pushers), direction(pushers)) == ("GRAY", "NONE")
+    assert pushers.proto.delta_description == "not filtered"
+    # the small chart: pushers by quarter from the first quarter the topic is listed
+    listed = series.loc[series.gt(0).idxmax() :]
+    assert list(pushers.proto.chart_data) == listed.tolist()
+    assert "filters do not apply" in pushers.help and "lower bound" in pushers.help
+    # GitHub itself grew in the same year
+    pushes = data["gh_economy_quarter"].groupby("period")["git_pushes"].sum() / 1e6
+    rates = topic_trend(
+        data["gh_topic_world"], data["gh_economy_quarter"], ["ai-agents"], per_million=True
+    ).set_index("period")["value"]
+    assert (
+        f"World git pushes grew from {pushes[before]:,.0f} to {pushes[last]:,.0f} million in the "
+        f"same year; per million git pushes the rise is ×{rates[last] / rates[before]:.0f}."
+    ) in pushers.help
+    # the filters do not change it
+    assert start("act", MID).metric[2].value == pushers.value
+
+
+def test_act_cards_for_a_group(data):
+    everyone, _ = agent_shares(data, {})
+    shares = everyone.set_index("agent")
+    leader = everyone.iloc[0]
+    # 0-4 years: Copilot most used, Claude Code kept best; Germany: Open Code kept best, so its
+    # all-developers share (45%) differs from all developers' best (46%)
+    for group, most, keeper in (
+        (MID, "GitHub Copilot", "Claude Code"),
+        (GERMANY, None, "Open Code"),
+    ):
+        at = start("act", group)
+        used, kept, _ = at.metric
+        mine, n = agent_shares(data, group)
+        top = mine.iloc[0]
+        assert used.value == top["agent"] and most in (None, top["agent"])
+        assert used.delta == f"{pct(top['used'])} used it"
+        # the same agent's share among all developers; all developers' own leader in the help
+        assert used.proto.delta_description == f"all: {pct(shares.loc[top['agent'], 'used'])}"
+        assert f"among the {n:,} in your group who answered" in used.help
+        assert f"who used {leader['agent']} most ({pct(leader['used'])})" in used.help
+        best = mine.loc[mine["kept"].idxmax()]
+        assert kept.value == best["agent"] == keeper
+        assert kept.delta == f"{pct(best['kept'])} want to keep it"
+        assert kept.proto.delta_description == f"all: {pct(shares.loc[keeper, 'kept'])}"
+        assert all("All: the same share among all developers" in m.help for m in (used, kept))
+        assert f"at least {MIN_GROUP} users in your group" in kept.help
+        assert [(colour(m), direction(m)) for m in (used, kept)] == [("GRAY", "NONE")] * 2
+    assert pct(shares.loc["Open Code", "kept"]) != pct(everyone["kept"].max())
+
+
+def test_act_caption():
+    caption = start("act", {"age_band": "18-24"}).main.caption[0].value
+    assert caption.startswith("Stack Overflow Developer Survey 2026 respondents")
+    assert "Aged 18-24 compared with all developers" in caption
+    assert "GitHub Innovation Graph" in caption and "not filtered" in caption
+    assert "All developers." in start("act").main.caption[0].value
+
+
+def test_coding_agents_chart_follows_the_switch(data):
+    at = start("act", MID)
+    assert at.segmented_control(key="agent_measure").value == "Want to keep using"
+    rows = most_used(data)
+    everyone, n_all = agent_shares(data, {})
+    everyone = everyone[everyone["agent"].isin(rows)]
+    mine, n_mine = agent_shares(data, MID)
+    mine = mine[mine["agent"].isin(rows)]
+    # no kept share for agents under 100 users in the group
+    missing = sorted(mine.loc[mine["kept"].isna(), "agent"])
+    assert missing == ["JetBrains AI", "Warp", "Windsurf"]
+    for measure in AGENT_MEASURES.values():
+        bars = measure_switch(at, measure)
+        layout = bars["layout"]
+        assert layout["title"]["text"] == f"{AGENT_TITLES[measure]}, 2026"
+        assert layout["title"]["subtitle"]["text"] == "Your group and all developers"
+        # the most used agents, the largest share of all developers on top
+        order = everyone.sort_values(measure, ascending=False)["agent"].tolist()
+        assert list(layout["yaxis"]["categoryarray"]) == order[::-1]
+        # your group's bar on top in each pair, blue; all developers grey
+        assert [(t["name"], t["marker"]["color"]) for t in bars["data"]] == [
+            (ALL_DEVELOPERS, GREY),
+            (YOUR_GROUP, BLUE),
+        ]
+        got = bars_by_series(bars)
+        want = dict(zip(everyone["agent"], everyone[measure], strict=True))
+        assert got[ALL_DEVELOPERS] == pytest.approx(want)
+        drawn = mine.dropna(subset=[measure])
+        assert got[YOUR_GROUP] == pytest.approx(
+            dict(zip(drawn["agent"], drawn[measure], strict=True))
+        )
+        # the hover gives the agent's users and how many answered
+        hover = {t["name"]: values(t["customdata"]) for t in bars["data"]}
+        assert {r[1] for r in hover[YOUR_GROUP]} == set(drawn["users"])
+        assert {r[2] for r in hover[YOUR_GROUP]} == {n_mine}
+        assert {r[2] for r in hover[ALL_DEVELOPERS]} == {n_all}
+        assert layout["showlegend"] is True and not at.tabs[0].warning
+        caption = at.tabs[0].caption[0].value
+        assert f"The {TOP_AGENTS} agents all developers used most." in caption
+        notes = {a["y"]: a for a in layout.get("annotations", [])}
+        if measure == "used":
+            # a used share needs 100 answers in the group, not 100 users of the agent
+            assert len(drawn) == TOP_AGENTS and not notes
+            assert f"(your group {n_mine:,}, all developers {n_all:,})" in caption
+            assert "%{customdata[2]:,} who answered" in bars["data"][0]["hovertemplate"]
+            assert "users of the agent" not in caption
+        else:
+            # a note in the place of each missing bar, in the upper half of the pair
+            assert sorted(notes) == missing
+            assert {a["text"] for a in notes.values()} == {NOTE}
+            assert all(a["yshift"] > 0 for a in notes.values())
+            left = f"{pct(want_left_empty(data, MID))} of your group and "
+            left += f"{pct(want_left_empty(data, {}))} of all developers"
+            assert left in caption and "lower bounds" in caption
+            assert f"needs at least {MIN_GROUP} users of the agent in it" in caption
+            assert "%{customdata[1]:,} users" in bars["data"][0]["hovertemplate"]
+
+
+def test_kept_caption_gives_each_groups_empty_answers(data):
+    # France left the want-to-use question empty more often than all developers (43% and 39%)
+    group = {"country": "France"}
+    mine, everyone = pct(want_left_empty(data, group)), pct(want_left_empty(data, {}))
+    assert mine != everyone
+    caption = start("act", group).tabs[0].caption[0].value
+    assert f"{mine} of your group and {everyone} of all developers" in caption
+
+
+def test_kept_best_agent_joins_the_chart(data):
+    # United States: Pi is kept best (114 users) but is not among the 10 most used
+    group = {"country": "United States of America"}
+    at = start("act", group)
+    assert at.metric[1].value == "Pi" and "Pi" not in most_used(data)
+    for measure in AGENT_MEASURES.values():
+        bars = measure_switch(at, measure)
+        assert sorted(bars["layout"]["yaxis"]["categoryarray"]) == sorted([*most_used(data), "Pi"])
+        assert "Pi" in bars_by_series(bars)[YOUR_GROUP]
+        caption = at.tabs[0].caption[0].value
+        assert (
+            f"The {TOP_AGENTS} agents all developers used most, and Pi, kept best in your group."
+            in caption
+        )
+    # no extra row when the kept-best agent is already there
+    at = start("act", MID)
+    assert len(charts(at)[0]["layout"]["yaxis"]["categoryarray"]) == TOP_AGENTS
+    assert "kept best in your group" not in at.tabs[0].caption[0].value
+
+
+def test_coding_agents_for_everyone(data):
+    at = start("act")
+    for measure in AGENT_MEASURES.values():
+        bars = measure_switch(at, measure)
+        assert [(t["name"], t["marker"]["color"]) for t in bars["data"]] == [(ALL_DEVELOPERS, BLUE)]
+        assert bars["layout"]["title"]["subtitle"]["text"] == "All developers"
+        assert not bars["layout"].get("annotations") and bars["layout"]["showlegend"] is False
+        assert len(bars["layout"]["yaxis"]["categoryarray"]) == TOP_AGENTS
+        caption = at.tabs[0].caption[0].value
+        assert "your group" not in caption and "all developers who" not in caption
+        if measure == "used":
+            assert f"({agent_shares(data, {})[1]:,})" in caption
+        else:
+            assert f"({pct(want_left_empty(data, {}))} of those who answered" in caption
+
+
+def test_act_survives_an_empty_group(data):
+    _, n_all = agent_shares(data, {})
+    for group in (SMALL, EMPTY):
+        at = start("act", group)
+        assert not at.exception
+        n = agent_shares(data, group)[1]
+        assert [m.value for m in at.metric[:2]] == ["—", "—"]
+        assert all(m.help == f"Fewer than {MIN_GROUP} answers ({n:,})." for m in at.metric[:2])
+        assert not at.metric[0].delta and at.metric[2].value != "—"
+        for measure in AGENT_MEASURES.values():
+            bars = measure_switch(at, measure)
+            # the warning sits in the agents tab; the subtitle drops the group
+            assert at.tabs[0].warning and not at.tabs[1].warning
+            warning = at.tabs[0].warning[0].value
+            assert f"{n:,} answered the question, fewer than {MIN_GROUP}" in warning
+            assert [t["name"] for t in bars["data"]] == [ALL_DEVELOPERS]
+            assert bars["layout"]["title"]["subtitle"]["text"] == "All developers"
+            # the caption names all developers' figures as theirs
+            caption = at.tabs[0].caption[0].value
+            assert "your group" not in caption and "—" not in caption
+            if measure == "used":
+                assert f"(all developers {n_all:,})" in caption
+            else:
+                assert (
+                    f"({pct(want_left_empty(data, {}))} of all developers who answered" in caption
+                )
+
+
+def test_act_for_a_small_country(data):
+    # Indonesia: listed, but only 51 answered the agents question
+    at = start("act", SMALL_COUNTRY)
+    assert not at.exception
+    _, n = agent_shares(data, SMALL_COUNTRY)
+    assert at.metric[0].value == "—" and at.metric[1].value == "—"
+    assert at.metric[0].help == f"Fewer than {MIN_GROUP} answers ({n:,})."
+    warning = at.tabs[0].warning[0].value
+    assert f"{n:,} answered the question, fewer than {MIN_GROUP}" in warning
+    assert at.metric[2].value != "—"
+
+
+def test_act_when_no_agent_reaches_100_users(data):
+    # Denmark: 102 answered the agents question, but no agent has 100 users there
+    group = {"country": "Denmark"}
+    at = start("act", group)
+    assert not at.exception
+    mine, n = agent_shares(data, group)
+    assert n >= MIN_GROUP
+    # enough answers for the used shares, too few users of any agent for a kept share
+    assert at.metric[0].value == mine.iloc[0]["agent"] and at.metric[1].value == "—"
+    want = f"No agent has at least {MIN_GROUP} users in your group ({n:,} answered the question)."
+    assert at.metric[1].help == want
+    used = measure_switch(at, "used")
+    assert not at.tabs[0].warning
+    assert used["layout"]["title"]["subtitle"]["text"] == "Your group and all developers"
+    assert len(bars_by_series(used)[YOUR_GROUP]) == TOP_AGENTS
+    kept = measure_switch(at, "kept")
+    warning = at.tabs[0].warning[0].value
+    assert f"no agent has at least {MIN_GROUP} users in your group ({n:,} answered" in warning
+    assert [t["name"] for t in kept["data"]] == [ALL_DEVELOPERS]
+
+
+def test_act_at_the_100_lines(data, monkeypatch):
+    # move the line to real counts: shown at the count, hidden one above it
+    import utils
+
+    # answers: Indonesia, 51 answered the question
+    _, n = agent_shares(data, SMALL_COUNTRY)
+    monkeypatch.setattr(utils, "MIN_GROUP", n)
+    assert start("act", SMALL_COUNTRY).metric[0].value != "—"
+    monkeypatch.setattr(utils, "MIN_GROUP", n + 1)
+    card = start("act", SMALL_COUNTRY).metric[0]
+    assert card.value == "—" and card.help == f"Fewer than {n + 1} answers ({n:,})."
+    # Denmark: at its own 102 answers the used card shows, and the kept card says no agent
+    # has that many users (not too few answers)
+    group = {"country": "Denmark"}
+    _, n = agent_shares(data, group)
+    monkeypatch.setattr(utils, "MIN_GROUP", n)
+    used, kept, _ = start("act", group).metric
+    assert used.value != "—" and kept.help.startswith("No agent has at least")
+    # users: Denmark's most used agent has 71 users
+    top = agent_shares(data, group)[0].iloc[0]
+    monkeypatch.setattr(utils, "MIN_GROUP", int(top["users"]))
+    assert start("act", group).metric[1].value == top["agent"]
+    monkeypatch.setattr(utils, "MIN_GROUP", int(top["users"]) + 1)
+    card = start("act", group).metric[1]
+    assert card.value == "—" and card.help.startswith("No agent has at least")
+    # JetBrains AI has 98 users in 0-4 years of coding: a kept bar at 98, a note at 99
+    for line, shown in ((98, True), (99, False)):
+        monkeypatch.setattr(utils, "MIN_GROUP", line)
+        bars = charts(start("act", MID))[0]
+        assert ("JetBrains AI" in bars_by_series(bars)[YOUR_GROUP]) is shown
+        notes = [a["y"] for a in bars["layout"].get("annotations", [])]
+        assert ("JetBrains AI" in notes) is not shown
+
+
+def topics_from(data, per_million: bool) -> pd.DataFrame:
+    """The topic lines the chart should draw: from the start of the year before the first
+    topic is listed (2022 Q1, as the notebook)."""
+    lines = topic_trend(data["gh_topic_world"], data["gh_economy_quarter"], TOPICS, per_million)
+    return lines[lines["period"] >= "2022Q1"]
+
+
+def test_topics_chart_follows_the_switches(data):
+    at = start("act")
+    assert at.multiselect(key="topics").value == DEFAULT_TOPICS
+    for name, per_million in COUNTS.items():
+        at.segmented_control(key="count").set_value(name).run(timeout=60)
+        lines = charts(at)[1]
+        want = topics_from(data, per_million)
+        # nothing is listed before 2023
+        assert want.loc[want["period"] < "2023Q1", "value"].eq(0).all()
+        got = {t["name"]: values(t["y"]) for t in lines["data"]}
+        assert set(got) == set(TOPICS)
+        for topic in TOPICS:
+            assert got[topic] == pytest.approx(want.loc[want["topic"] == topic, "value"].tolist())
+        x = values(lines["data"][0]["x"])
+        assert x[0].startswith("2022-01-01") and x[-1].startswith("2026-04-01")
+        # the axis ends with the data, not where the end labels would need room
+        left, right = lines["layout"]["xaxis"]["range"]
+        assert left.startswith("2022-01-01") and right.startswith("2026-04-01")
+        colours = {t["name"]: t["line"]["color"] for t in lines["data"]}
+        assert colours == {t: BLUE if t in DEFAULT_TOPICS else GREY for t in TOPICS}
+        widths = {t["name"]: t["line"]["width"] for t in lines["data"]}
+        others = [t for t in TOPICS if t not in DEFAULT_TOPICS]
+        assert min(widths[t] for t in DEFAULT_TOPICS) > max(widths[t] for t in others)
+        # the chosen lines are drawn last, on top
+        assert {t["name"] for t in lines["data"][-len(DEFAULT_TOPICS) :]} == set(DEFAULT_TOPICS)
+        title = lines["layout"]["title"]["text"]
+        assert title.endswith("by quarter, 2022 Q1–2026 Q2")
+        assert ("per million git pushes" in title) is per_million
+        assert lines["layout"]["title"]["subtitle"]["text"] == TOPICS_NOTE
+        # an end label for every topic: blue for the chosen ones, grey text for the others
+        labels = {a["text"]: a["font"]["color"] for a in lines["layout"]["annotations"]}
+        assert labels == {t: BLUE if t in DEFAULT_TOPICS else GREY_TEXT for t in TOPICS}
+        hover = lines["data"][0]["hovertemplate"]
+        assert ("%{y:,.1f}" if per_million else "%{y:,.0f}") in hover
+    caption = at.tabs[1].caption[0].value
+    assert "lower bounds" in caption and "not filtered" in caption.lower()
+    # GitHub's own growth: world git pushes a year before and in the last quarter
+    pushes = data["gh_economy_quarter"].groupby("period")["git_pushes"].sum() / 1e6
+    _, last, before = ai_agents(data)
+    assert (
+        f"from {pushes[before]:,.0f} million in {quarter_label(before)} to "
+        f"{pushes[last]:,.0f} million in {quarter_label(last)}"
+    ) in caption
+
+
+def test_topics_are_not_filtered():
+    everyone, mine = charts(start("act"))[1], charts(start("act", MID))[1]
+    assert [values(t["y"]) for t in mine["data"]] == [values(t["y"]) for t in everyone["data"]]
+
+
+def test_topics_with_other_choices():
+    at = start("act")
+    at.multiselect(key="topics").set_value(["llm"]).run(timeout=60)
+    lines = charts(at)[1]
+    assert {t["name"]: t["line"]["color"] for t in lines["data"]} == {
+        t: BLUE if t == "llm" else GREY for t in TOPICS
+    }
+    assert lines["data"][-1]["name"] == "llm"
+
+
+def test_topics_with_none_chosen():
+    at = start("act")
+    at.multiselect(key="topics").set_value([]).run(timeout=60)
+    assert not at.exception
+    lines = charts(at)[1]
+    assert {t["line"]["color"] for t in lines["data"]} == {GREY}
+    assert {a["font"]["color"] for a in lines["layout"]["annotations"]} == {GREY_TEXT}
+
+
+def test_topic_labels_keep_apart():
+    # five lines can end close together: their labels are moved apart, never down
+    at = start("act")
+    at.multiselect(key="topics").set_value(TOPICS).run(timeout=60)
+    for name in COUNTS:
+        at.segmented_control(key="count").set_value(name).run(timeout=60)
+        chart = charts(at)[1]
+        layout = chart["layout"]
+        low, high = layout["yaxis"]["range"]
+        plot = layout["height"] - layout["margin"]["t"] - layout["margin"]["b"]
+        ends = {t["name"]: values(t["y"])[-1] for t in chart["data"]}
+        labels = {a["text"]: a["y"] for a in layout["annotations"]}
+        assert all(labels[t] >= ends[t] - 1e-9 for t in TOPICS)
+        gaps = np.diff(sorted(labels.values())) * plot / (high - low)
+        assert gaps.min() >= 14
+        assert max(labels.values()) <= high
